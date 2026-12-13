@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VexClient Launcher</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body class="on-home">
+<div class="bg" id="bgA"></div>
+<div class="bg" id="bgB"></div>
+<div class="shade"></div>
+<div id="app">
+  <header class="topbar" data-tauri-drag-region>
+    <div class="wordmark" data-tauri-drag-region><img src="logo.png" alt=""><span>VEXCLIENT</span></div>
+    <nav class="nav" id="nav" data-tauri-drag-region>
+      <i class="nav-ind" id="navInd"></i>
+      <button data-page="home" class="active">Home</button>
+      <button data-page="versions">Library</button>
+      <button data-page="browse">Browse</button>
+      <button data-page="wardrobe">Wardrobe</button>
+    </nav>
+    <div class="tb-right">
+      <button class="update-btn hidden" id="updateBtn" title="Install the new launcher version">Update</button>
+      <button class="tb-ic" id="accountsBtn" title="Friends (coming soon)"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg></button>
+      <button class="tb-ic" id="bellBtn" title="Notifications"><svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><i class="dot hidden" id="bellDot"></i></button>
+      <button class="head-btn" id="accountPill" title="Account &amp; settings"><img id="pillHead" alt=""><i class="st" id="pillState"></i></button>
+      <div class="win">
+        <button id="wMin" title="Minimize"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+        <button id="wMax" title="Maximize"><svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
+        <button id="wClose" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- HOME -->
+    <section class="page" id="page-home">
+      <div class="home-top">
+      <div class="hero" id="hero">
+        <h1 id="heroTitle">VexClient</h1>
+        <div class="hero-sub" id="heroSub"></div>
+        <div class="hero-actions">
+          <button class="btn primary launch" id="launchBtn"><span id="launchTitle">Launch</span><i class="bar"><i id="launchBar"></i></i></button>
+          <button class="ghost-ic" id="heroOpts" title="Instance settings"><svg viewBox="0 0 24 24"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/></svg></button>
+        </div>
+        <div class="offline-note hidden" id="offlineNote"></div>
+      </div>
+      <aside class="news" id="news">
+        <div class="news-head"><svg viewBox="0 0 24 24"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-4 0v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8M15 18h-5M10 6h8v4h-8z"/></svg><span>News</span><i class="news-dot hidden" id="newsDot"></i><div class="grow"></div><button class="ghost-ic sm" id="newsRefresh" title="Refresh"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button></div>
+        <div class="news-list" id="newsList"></div>
+      </aside>
+      </div>
+      <div class="home-row" id="homeVersions"></div>
+    </section>
+
+    <!-- VERSIONS -->
+    <section class="page hidden" id="page-versions">
+      <div class="versions">
+        <div class="v-main">
+          <div class="page-head">
+            <div><h1>Library</h1><p class="sub">All your instances: VexClient versions, your own and modpacks.</p></div>
+            <div class="grow"></div>
+            <button class="btn" id="importBtn" title="Import from other launchers or a modpack file"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Import</button>
+            <button class="btn primary" id="newInstance"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New instance</button>
+          </div>
+          <div class="ul-tabs with-tools">
+            <div class="ul" id="vFilter"><i class="ul-ind"></i><button data-f="all" class="active">All</button><button data-f="vex">VexClient</button><button data-f="custom">Custom</button><button data-f="modpacks">Modpacks</button></div>
+            <div class="grow"></div>
+            <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input id="vQ" placeholder="Search instances"></div>
+            <button class="sq-btn sm" id="vSortBtn" title="Sort"><svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></button>
+            <div class="seg icons" id="vView">
+              <button data-view="list" title="List"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h12M3 18h8"/></svg></button>
+              <button data-view="grid" class="active" title="Grid"><svg viewBox="0 0 24 24"><circle cx="5" cy="5" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="19" cy="5" r="1"/><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="19" r="1"/><circle cx="12" cy="19" r="1"/><circle cx="19" cy="19" r="1"/></svg></button>
+            </div>
+          </div>
+          <div id="versionGroups"></div>
+        </div>
+        <aside class="v-side" id="vSide"></aside>
+      </div>
+    </section>
+
+    <!-- INSTANCE -->
+    <section class="page hidden" id="page-instance">
+      <button class="back" id="instBack"><svg viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></svg><span>Back to Library</span></button>
+      <div class="vd-head">
+        <div class="vd-text"><h1 id="instName"></h1><p class="sub" id="instSub"></p></div>
+        <button class="sq-btn" id="instFolder" title="Open folder"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+        <button class="sq-btn" id="instCover" title="Change cover"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg></button>
+        <button class="btn primary big" id="instPlay">Launch</button>
+      </div>
+      <div class="ul-tabs"><div class="ul" id="instTabs"><i class="ul-ind"></i>
+        <button data-tab="overview" class="active">Overview</button>
+        <button data-tab="logs">Logs</button>
+        <button data-tab="screenshots">Screenshots</button>
+        <button data-tab="mod">Mods</button>
+        <button data-tab="shader">Shaders</button>
+        <button data-tab="resourcepack">Textures</button>
+        <button data-tab="worlds">Worlds</button>
+        <button data-tab="datapacks">Data packs</button>
+        <button data-tab="settings">Settings</button>
+      </div></div>
+      <div class="tab-body" id="instBody"></div>
+    </section>
+
+    <!-- BROWSE -->
+    <section class="page hidden" id="page-browse">
+      <button class="back" id="browseBack"><svg viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></svg><span id="browseBackLabel">Back to Home</span></button>
+      <div class="br-head">
+        <div>
+          <h1 id="browseTitle">Browse Mods</h1>
+          <div class="for"><button class="target-btn" id="target" title="Instance to install into"><span id="targetLabel"></span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button></div>
+        </div>
+        <div class="grow"></div>
+        <div class="provider-seg"><button class="active"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 13.5c1 2 3 3 5 2.5M15.5 8.5A5 5 0 0 0 7.2 11"/></svg>Modrinth</button></div>
+        <div class="search wide"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input id="q" placeholder="Search for content"></div>
+      </div>
+      <div class="ul-tabs"><div class="ul" id="kindSeg"><i class="ul-ind"></i>
+        <button data-kind="mod" class="active">Mods</button>
+        <button data-kind="resourcepack">Textures</button>
+        <button data-kind="shader">Shaders</button>
+        <button data-kind="datapack">Data packs</button>
+        <button data-kind="modpack">Modpacks</button>
+      </div></div>
+      <div class="br-body">
+        <aside class="cats" id="cats"></aside>
+        <div class="br-main">
+          <div class="br-tools">
+            <span class="muted small" id="pageInfo"></span>
+            <div class="grow"></div>
+            <select id="sort" title="Sort"><option value="relevance">Relevance</option><option value="downloads">Downloads</option><option value="follows">Follows</option><option value="newest">Newest</option><option value="updated">Updated</option></select>
+            <div class="seg icons" id="viewSeg">
+              <button data-view="grid" class="active" title="Grid"><svg viewBox="0 0 24 24"><circle cx="5" cy="5" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="19" cy="5" r="1"/><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="19" r="1"/><circle cx="12" cy="19" r="1"/><circle cx="19" cy="19" r="1"/></svg></button>
+              <button data-view="list" title="List"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg></button>
+            </div>
+          </div>
+          <div class="results grid" id="results"></div>
+          <div class="pager" id="pager"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- WARDROBE -->
+    <section class="page hidden" id="page-wardrobe">
+      <div class="page-head">
+        <div><h1>Wardrobe</h1><p class="sub">Every VexClient cosmetic. Buy them with coins and wear them in game.</p></div>
+        <div class="grow"></div>
+        <div class="coins" id="wardCoins" title="Your coins"><i class="coin"></i><b id="wardCoinN">–</b></div>
+        <button class="btn primary" id="wardGet"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Get coins</button>
+      </div>
+      <div class="ul-tabs with-tools">
+        <div class="ul" id="wardTabs"><i class="ul-ind"></i><button data-w="all" class="active">All</button><button data-w="cape">Capes</button><button data-w="hat">Hats</button><button data-w="wings">Wings</button><button data-w="pet">Pets</button></div>
+        <div class="grow"></div>
+        <div class="chips-f" id="wardOwn"><button data-o="all" class="active">All</button><button data-o="owned">Owned</button><button data-o="locked">Not owned</button></div>
+        <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input id="wardQ" placeholder="Search cosmetics"></div>
+      </div>
+      <div id="wardNote"></div>
+      <div class="ward" id="wardGrid"></div>
+    </section>
+  </main>
+
+  <div class="task hidden" id="task"><div class="task-t" id="taskTitle"></div><div class="task-s" id="taskSub"></div><i class="bar"><i id="taskBar"></i></i></div>
+  <div class="menu hidden" id="accountMenu"></div>
+  <div class="menu hidden friends-soon" id="friendsMenu">
+    <div class="fs-ic"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg></div>
+    <b>Friends</b><span class="fs-tag">Coming soon</span>
+    <p>See who's online, what they're playing and join them, right from the launcher.</p>
+  </div>
+  <div class="menu notes hidden" id="notesMenu"></div>
+  <div class="menu hidden" id="sortMenu"></div>
+  <div class="dd-menu hidden" id="ddMenu"></div>
+  <div class="menu ctx hidden" id="ctxMenu"></div>
+  <div class="modal-bg hidden" id="modalBg"><div class="modal" id="modal"></div></div>
+  <div class="toast hidden" id="toast"></div>
+  <input type="file" id="packFile" accept=".mrpack,.zip" class="hidden">
+  <input type="file" id="coverFile" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden">
+
+  <!-- First run: pick Microsoft or offline. Stays up until an account exists. -->
+  <div class="welcome hidden" id="welcome">
+    <div class="w-top" data-tauri-drag-region>
+      <div class="wordmark" data-tauri-drag-region><img src="logo.png" alt=""><span>VEXCLIENT</span></div>
+      <div class="win">
+        <button data-win="min" title="Minimize"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+        <button data-win="max" title="Maximize"><svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
+        <button data-win="close" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+    </div>
+    <div class="w-body">
+      <div class="w-left">
+        <h1>Welcome to <b>VexClient</b></h1>
+        <p class="w-lead">A lightweight Fabric client for modern Minecraft. Sign in to get started.</p>
+        <div class="w-features">
+          <div class="feat"><div class="f-ic"><svg viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg></div><div><h4>Built for performance</h4><p>A lean client that stays out of the way of your frame rate.</p></div></div>
+          <div class="feat"><div class="f-ic"><svg viewBox="0 0 24 24"><path d="M20.4 14.5 16 10 4 20"/><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/></svg></div><div><h4>Cosmetics &amp; roles</h4><p>Show off cosmetics and see other VexClient players in game.</p></div></div>
+          <div class="feat"><div class="f-ic"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></div><div><h4 id="wModCount">Built-in modules</h4><p class="chips" id="wChips"></p></div></div>
+          <div class="feat"><div class="f-ic"><svg viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/></svg></div><div><h4>Multi version</h4><p class="vers" id="wVers"></p></div></div>
+        </div>
+      </div>
+      <div class="w-card">
+        <h2>Sign in</h2>
+        <p class="sub">Choose how you want to play.</p>
+        <div class="w-actions" id="wActions"></div>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="modules.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

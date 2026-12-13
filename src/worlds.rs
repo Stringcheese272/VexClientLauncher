@@ -1,0 +1,212 @@
+//! Worlds, data packs, cover art and Modrinth modpacks for instances.
+
+use crate::instances::{self, Instance};
+use crate::net::{self, Dl};
+use anyhow::{anyhow, bail, Context, Result};
+use base64::Engine;
+use serde::Serialize;
+use serde_json::Value;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+fn b64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn mtime(p: &Path) -> u64 {
+    std::fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn plain(name: &str) -> Result<()> {
+    if name.is_empty() || name.contains(['/', '\\', ':']) || name.contains("..") {
+        bail!("bad name");
+    }
+    Ok(())
+}
+
+// ---------- worlds ----------
+
+#[derive(Serialize)]
+pub struct World {
+    pub folder: String,
+    pub modified: u64,
+    /// icon.png as a data URL, if the world has one.
+    pub icon: String,
+    pub datapacks: usize,
+}
+
+pub fn worlds(inst: &Instance) -> Vec<World> {
+    let saves = inst.game_dir().join("saves");
+    let mut out: Vec<World> = std::fs::read_dir(&saves)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().join("level.dat").is_file())
+        .map(|e| {
+            let p = e.path();
+            World {
+                folder: e.file_name().to_string_lossy().into_owned(),
+                modified: mtime(&p.join("level.dat")),
+                icon: std::fs::read(p.join("icon.png")).map(|b| format!("data:image/png;base64,{}", b64(&b))).unwrap_or_default(),
+                datapacks: std::fs::read_dir(p.join("datapacks")).map(|rd| rd.count()).unwrap_or(0),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out
+}
+
+pub fn delete_world(inst: &Instance, folder: &str) -> Result<()> {
+    plain(folder)?;
+    let dir = inst.game_dir().join("saves").join(folder);
+    if !dir.join("level.dat").is_file() {
+        bail!("That world no longer exists");
+    }
+    Ok(std::fs::remove_dir_all(dir)?)
+}
+
+// ---------- cover art ----------
+
+/// "covers/..." built-in picture, or "" for the version's default.
+pub fn set_cover(inst: &mut Instance, cover: &str) -> Result<()> {
+    if !(cover.is_empty() || (cover.starts_with("covers/") && !cover.contains(".."))) {
+        bail!("bad cover");
+    }
+    inst.cover = cover.to_string();
+    inst.save()
+}
+
+/// A picture the player picked, sent from the UI as base64.
+pub fn upload_cover(inst: &mut Instance, ext: &str, data: &str) -> Result<()> {
+    let ext = ext.to_ascii_lowercase();
+    if !["png", "jpg", "jpeg", "webp", "gif"].contains(&ext.as_str()) {
+        bail!("Pick a PNG, JPG, WebP or GIF picture");
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).context("couldn't read the picture")?;
+    if bytes.len() > 15 << 20 {
+        bail!("That picture is over 15 MB");
+    }
+    for old in ["png", "jpg", "jpeg", "webp", "gif"] {
+        let _ = std::fs::remove_file(inst.dir().join(format!("cover.{old}")));
+    }
+    let name = format!("cover.{ext}");
+    std::fs::write(inst.dir().join(&name), bytes)?;
+    inst.cover = format!("file:{name}");
+    inst.save()
+}
+
+pub fn read_cover(inst: &Instance) -> Result<String> {
+    let name = inst.cover.strip_prefix("file:").ok_or_else(|| anyhow!("no custom cover"))?;
+    plain(name)?;
+    let bytes = std::fs::read(inst.dir().join(name))?;
+    let mime = match name.rsplit('.').next() {
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => "image/jpeg",
+    };
+    Ok(format!("data:{mime};base64,{}", b64(&bytes)))
+}
+
+// ---------- modpacks (.mrpack) ----------
+
+const API: &str = "https://api.modrinth.com/v2";
+
+/// A safe relative path inside the game folder (no "..", no drive letters).
+fn inside(root: &Path, rel: &str) -> Result<PathBuf> {
+    let p = Path::new(rel);
+    if rel.is_empty() || !p.components().all(|c| matches!(c, Component::Normal(_))) {
+        bail!("the modpack has a bad file path: {rel}");
+    }
+    Ok(root.join(p))
+}
+
+/// Makes a new Fabric instance from the newest Fabric version of a Modrinth modpack.
+pub async fn install_modpack(project: &str, title: &str) -> Result<Instance> {
+    let url = format!("{API}/project/{project}/version?loaders=%5B%22fabric%22%5D");
+    let versions: Value = net::get_json(&url).await?;
+    let version = versions.as_array().and_then(|v| v.first()).ok_or_else(|| anyhow!("This modpack has no Fabric version"))?;
+    let files = version["files"].as_array().cloned().unwrap_or_default();
+    let file = files
+        .iter()
+        .find(|f| f["primary"].as_bool() == Some(true))
+        .or_else(|| files.first())
+        .ok_or_else(|| anyhow!("That version has no files"))?;
+
+    let tmp = crate::config::dir("tmp").join(format!("pack-{}.mrpack", instances::now()));
+    net::progress("Downloading modpack", 0, 1);
+    net::download(&Dl {
+        url: file["url"].as_str().unwrap_or_default().to_string(),
+        path: tmp.clone(),
+        sha1: file["hashes"]["sha1"].as_str().map(str::to_string),
+        size: file["size"].as_u64(),
+    })
+    .await?;
+    let result = unpack(&tmp, title).await;
+    let _ = std::fs::remove_file(&tmp);
+    result
+}
+
+pub async fn unpack(mrpack: &Path, title: &str) -> Result<Instance> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(mrpack)?)?;
+    let index: Value = {
+        let mut s = String::new();
+        zip.by_name("modrinth.index.json").context("not a Modrinth modpack")?.read_to_string(&mut s)?;
+        serde_json::from_str(&s)?
+    };
+    let deps = &index["dependencies"];
+    let mc = deps["minecraft"].as_str().ok_or_else(|| anyhow!("the modpack doesn't say its Minecraft version"))?;
+    let loader_version = deps["fabric-loader"].as_str().ok_or_else(|| anyhow!("Only Fabric modpacks are supported"))?;
+
+    let name = if title.trim().is_empty() { index["name"].as_str().unwrap_or("Modpack") } else { title };
+    let mut inst = instances::create(name, mc, "fabric", loader_version, false)?;
+    inst.modpack = name.to_string();
+    inst.save()?;
+    let root = inst.game_dir();
+
+    let run = async {
+        // files listed in the index, downloaded from their mirrors
+        let mut dls = Vec::new();
+        for f in index["files"].as_array().cloned().unwrap_or_default() {
+            if f["env"]["client"] == "unsupported" {
+                continue;
+            }
+            let path = inside(&root, f["path"].as_str().unwrap_or_default())?;
+            let url = f["downloads"].as_array().and_then(|d| d.first()).and_then(|u| u.as_str()).unwrap_or_default();
+            if !url.starts_with("https://") {
+                bail!("the modpack has a file without a safe download link");
+            }
+            dls.push(Dl { url: url.to_string(), path, sha1: f["hashes"]["sha1"].as_str().map(str::to_string), size: f["fileSize"].as_u64() });
+        }
+        net::download_all("Downloading modpack files", dls).await?;
+
+        // overrides, then client-overrides on top
+        for prefix in ["overrides/", "client-overrides/"] {
+            for i in 0..zip.len() {
+                let mut entry = zip.by_index(i)?;
+                let Some(rel) = entry.name().strip_prefix(prefix).map(str::to_string) else { continue };
+                if rel.is_empty() || entry.is_dir() {
+                    continue;
+                }
+                let out = inside(&root, &rel)?;
+                if let Some(parent) = out.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut buf = Vec::new();
+                entry.read_to_end(&mut buf)?;
+                std::fs::write(out, buf)?;
+            }
+        }
+        anyhow::Ok(())
+    };
+    if let Err(e) = run.await {
+        let _ = instances::delete(&inst.id);
+        return Err(e);
+    }
+    Ok(inst)
+}
