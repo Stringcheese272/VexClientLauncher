@@ -158,14 +158,15 @@ impl Settings {
         let mut save = false;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            dialogs::field_label(ui, &format!("Memory: {} MB", self.mem as u32));
-            ui.spacing_mut().slider_width = ui.available_width();
-            let r = ui.add(egui::Slider::new(&mut self.mem, 1024.0..=16384.0).step_by(512.0).show_value(false).trailing_fill(true));
-            if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                app.cfg.memory_mb = self.mem as u32;
+            dialogs::field_label(ui, "Memory allocation");
+            let mut m = self.mem as u32;
+            let w = ui.available_width();
+            if widgets::mem_slider(ui, egui::Id::new("set-mem"), &mut m, None, w) {
+                app.cfg.memory_mb = m;
                 save = true;
             }
-            hint(ui, "How much RAM Minecraft may use. 4096 MB suits most setups.");
+            self.mem = m as f32;
+            hint(ui, "How much RAM Minecraft may use, in MB. 4096 suits most setups.");
         });
         ui.columns(2, |c| {
             for (k, (label, v)) in [("Width", &mut self.w), ("Height", &mut self.h)].into_iter().enumerate() {

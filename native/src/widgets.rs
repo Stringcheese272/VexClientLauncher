@@ -365,3 +365,124 @@ pub fn wrapped(p: &egui::Painter, pos: Pos2, text: &str, f: egui::FontId, color:
     p.galley_with_override_text_color(pos, g, color);
     h
 }
+
+/// The computer's total memory in MB (for the memory slider's upper end).
+pub fn total_ram_mb() -> u32 {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut s: MEMORYSTATUSEX = std::mem::zeroed();
+        s.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut s) != 0 {
+            return (s.ullTotalPhys / (1024 * 1024)) as u32;
+        }
+    }
+    16384
+}
+
+fn mem_text(mb: u32) -> String {
+    if mb >= 1024 {
+        format!("{:.1} GB", mb as f32 / 1024.0).replace(".0 GB", " GB")
+    } else {
+        format!("{mb} MB")
+    }
+}
+
+/// Memory: a track from 512 MB to all of this PC's memory, with marks at 2, 4, 8 and 16 GB that
+/// the thumb snaps to, and a box to type an exact amount in MB. With `default` set, 0 means "use
+/// the default" (an empty box; the thumb shows the default faded). Returns true when a new value is
+/// chosen (drag released, click, or a typed value entered), not on every step of a drag.
+pub fn mem_slider(ui: &mut Ui, id: Id, mb: &mut u32, default: Option<u32>, width: f32) -> bool {
+    const MIN: u32 = 512;
+    let max = total_ram_mb().max(MIN + 512);
+    let ticks: Vec<u32> = [2048, 4096, 8192, 16384].into_iter().filter(|t| *t < max).collect();
+    let mut chosen = false;
+    let (row, _) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::hover());
+    let p = ui.painter().clone();
+    let small = font(12.0, W::Regular);
+    let lo = p.layout_no_wrap(mem_text(MIN), small.clone(), MUTED);
+    let hi = p.layout_no_wrap(mem_text(max), small, MUTED);
+    let box_w = 86.0;
+    let box_r = Rect::from_min_size(Pos2::new(row.right() - box_w, row.top() + 1.0), Vec2::new(box_w, 36.0));
+    p.galley(Pos2::new(row.left(), row.center().y - lo.size().y / 2.0), lo.clone(), MUTED);
+    let hi_x = box_r.left() - 14.0 - hi.size().x;
+    p.galley(Pos2::new(hi_x, row.center().y - hi.size().y / 2.0), hi, MUTED);
+    let track = Rect::from_min_max(Pos2::new(row.left() + lo.size().x + 16.0, row.top()), Pos2::new(hi_x - 16.0, row.bottom()));
+
+    // the track
+    let to_x = |v: u32| track.left() + (v.clamp(MIN, max) - MIN) as f32 / (max - MIN) as f32 * track.width();
+    let resp = ui.interact(track, id.with("track"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if let Some(pt) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked() || resp.drag_started()) {
+        let f = ((pt.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        let mut v = MIN as f32 + f * (max - MIN) as f32;
+        v = (v / 256.0).round() * 256.0;
+        if let Some(t) = ticks.iter().find(|t| (to_x(**t) - pt.x).abs() < 7.0) {
+            v = *t as f32;
+        }
+        *mb = (v as u32).clamp(MIN, max);
+    }
+    if resp.drag_stopped() || resp.clicked() {
+        chosen = true;
+    }
+    let shown = if *mb == 0 { default.unwrap_or(MIN) } else { *mb };
+    let faded = *mb == 0;
+    let cy = track.center().y;
+    let x = to_x(shown);
+    let on = if faded { ACCENT.gamma_multiply(0.45) } else { ACCENT };
+    let hover = hover_t(ui, resp.id, resp.hovered() || resp.dragged());
+    p.line_segment([Pos2::new(track.left(), cy), Pos2::new(track.right(), cy)], Stroke::new(6.0, white(0.1)));
+    p.line_segment([Pos2::new(track.left(), cy), Pos2::new(x, cy)], Stroke::new(6.0, on));
+    for t in &ticks {
+        let tx = to_x(*t);
+        let c = if tx <= x { on } else { white(0.22) };
+        p.rect_filled(Rect::from_center_size(Pos2::new(tx, cy), Vec2::new(4.0, 16.0)), CornerRadius::same(2), c);
+    }
+    p.rect_filled(Rect::from_center_size(Pos2::new(x, cy), Vec2::new(7.0 + hover, 26.0)), CornerRadius::same(4), on);
+    if resp.hovered() || resp.dragged() {
+        resp.clone().on_hover_text(if faded { format!("Default: {}", mem_text(shown)) } else { mem_text(shown) });
+    }
+
+    // the box: the value in MB, typed in and entered with Enter or by clicking elsewhere
+    let key = id.with("txt");
+    let mut buf: String = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
+    let editing = ui.data(|d| d.get_temp::<bool>(key.with("ed"))).unwrap_or(false);
+    if !editing {
+        buf = if *mb == 0 { String::new() } else { mb.to_string() };
+    }
+    let hint = default.map(|d| d.to_string()).unwrap_or_default();
+    let tr = input_at(ui, box_r, &mut buf, &hint);
+    buf.retain(|c| c.is_ascii_digit());
+    buf.truncate(6);
+    if tr.lost_focus() {
+        let v: u32 = buf.trim().parse().unwrap_or(0);
+        *mb = if v == 0 && default.is_some() { 0 } else { v.clamp(MIN, max) };
+        chosen = true;
+    }
+    let focused = tr.has_focus();
+    ui.data_mut(|d| {
+        d.insert_temp(key, buf);
+        d.insert_temp(key.with("ed"), focused);
+    });
+    chosen
+}
+
+#[cfg(test)]
+mod mem_tests {
+    #[test]
+    fn mem_slider_draws() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        crate::theme::install_style(&ctx);
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() }, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    let mut m = 4096;
+                    let w = ui.available_width();
+                    super::mem_slider(ui, egui::Id::new("t"), &mut m, None, w);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        println!("ram {}", super::total_ram_mb());
+    }
+}

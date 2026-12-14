@@ -31,6 +31,9 @@ pub struct Config {
     pub width: u32,
     pub height: u32,
     pub fullscreen: bool,
+    /// The window size default became Minecraft's own 854 × 480 (it was 1280 × 720); false in older settings files.
+    #[serde(default)]
+    pub size_v2: bool,
     /// Java executable to use instead of the one the launcher downloads. Empty = automatic.
     pub java_path: String,
     pub jvm_args: String,
@@ -46,9 +49,10 @@ impl Default for Config {
         Self {
             msa_client_id: String::new(),
             memory_mb: 4096,
-            width: 1280,
-            height: 720,
+            width: 854,
+            height: 480,
             fullscreen: false,
+            size_v2: true,
             java_path: String::new(),
             jvm_args: String::new(),
             close_on_launch: false,
@@ -62,7 +66,16 @@ impl Default for Config {
 impl Config {
     pub fn load() -> Config {
         let path = root().join("config.json");
-        let cfg: Config = read_json(&path).unwrap_or_default();
+        let mut cfg: Config = read_json(&path).unwrap_or_default();
+        if !cfg.size_v2 {
+            // still on the old default size: move to the new one (a size someone picked stays)
+            if cfg.width == 1280 && cfg.height == 720 {
+                cfg.width = 854;
+                cfg.height = 480;
+            }
+            cfg.size_v2 = true;
+            let _ = cfg.save();
+        }
         if !path.exists() {
             let _ = cfg.save();
         }

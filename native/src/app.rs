@@ -891,8 +891,9 @@ impl App {
         if t < 1.0 {
             ui.ctx().request_repaint();
         }
-        // clicks on the dim area are swallowed (the dialog closes only from its own buttons or Esc)
+        // a click on the dim area closes the dialog, like Esc
         let mut keep = true;
+        let mut box_rect = Rect::NOTHING;
         let w = m.width().min(full.width() - 60.0);
         let max_h = full.height() - 80.0;
         let id = Id::new("modal");
@@ -905,6 +906,7 @@ impl App {
             let h = m.height().unwrap_or(prev_h).min(max_h);
             let scale = 0.96 + 0.04 * t;
             let rect = Rect::from_center_size(full.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(w, h) * scale);
+            box_rect = rect;
             let p = ui.painter().clone();
             // the dim behind the dialog, in the dialog's own layer so it never covers the dialog
             p.rect_filled(full, CornerRadius::ZERO, rgba(4, 7, 12, 0.66 * t));
@@ -942,6 +944,23 @@ impl App {
         });
         if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
             keep = false;
+        }
+        // Only a click that both starts and ends on the dim itself: not one in a drop-down that hangs
+        // outside the dialog (its own layer is on top), and not a drag that began inside the dialog.
+        let ctx = ui.ctx().clone();
+        let layer = egui::LayerId::new(egui::Order::Foreground, id);
+        let on_dim = |p: Pos2| !box_rect.contains(p) && ctx.layer_id_at(p) == Some(layer);
+        let (pressed, released, pos) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.interact_pos()));
+        let press_key = id.with("dim-press");
+        if pressed {
+            let dim = pos.map(on_dim).unwrap_or(false);
+            ctx.data_mut(|d| d.insert_temp(press_key, dim));
+        }
+        if released {
+            let began = ctx.data_mut(|d| d.remove_temp::<bool>(press_key)).unwrap_or(false);
+            if began && pos.map(on_dim).unwrap_or(false) && t >= 1.0 {
+                keep = false;
+            }
         }
         if keep && self.modal.is_none() {
             self.modal = Some(m);
@@ -1122,5 +1141,35 @@ impl eframe::App for App {
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.063, 0.082, 0.11, 1.0]
+    }
+}
+
+#[cfg(test)]
+mod dim_tests {
+    use egui::{Id, Pos2, Rect, Sense, Vec2};
+
+    /// A click on the dim around a dialog lands on the dialog's own layer (so it closes it), but one
+    /// on a drop-down shown over the dim lands on the drop-down's layer (so it doesn't).
+    #[test]
+    fn dim_clicks_hit_the_modal_layer() {
+        let ctx = egui::Context::default();
+        let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(1180.0, 720.0));
+        let id = Id::new("modal");
+        let frame = |ctx: &egui::Context| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(full), ..Default::default() }, |ui| {
+                egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(Pos2::ZERO).interactable(true).show(ui.ctx(), |ui| {
+                    let _ = ui.allocate_rect(full, Sense::click_and_drag());
+                });
+                egui::Area::new(Id::new("dropdown")).order(egui::Order::Foreground).fixed_pos(Pos2::new(900.0, 300.0)).show(ui.ctx(), |ui| {
+                    let _ = ui.allocate_exact_size(Vec2::new(200.0, 150.0), Sense::click());
+                });
+            });
+            out.textures_delta.clear();
+        };
+        frame(&ctx);
+        frame(&ctx);
+        let modal = egui::LayerId::new(egui::Order::Foreground, id);
+        assert_eq!(ctx.layer_id_at(Pos2::new(40.0, 650.0)), Some(modal));
+        assert_ne!(ctx.layer_id_at(Pos2::new(950.0, 350.0)), Some(modal));
     }
 }

@@ -112,9 +112,6 @@ impl App {
         });
         child.add_space(10.0);
         child.horizontal(|ui| {
-            if let Some(k) = widgets::ul_tabs(ui, "vfilter", &[("all", "All"), ("vex", "VexClient"), ("custom", "Custom"), ("modpacks", "Modpacks")], &self.lib.filter.clone(), 6.0) {
-                self.lib.filter = k;
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(v) = widgets::seg_icons(ui, "vview", &[("list", "list", "List"), ("grid", "dots", "Grid")], &self.lib.view.clone()) {
                     self.lib.view = v.clone();
@@ -142,9 +139,7 @@ impl App {
 
         let q = self.lib.q.trim().to_lowercase();
         let matches = |i: &Instance| q.is_empty() || i.name.to_lowercase().contains(&q) || i.mc_version.contains(&q);
-        let kind_of = |i: &Instance| if i.vex { "vex" } else if !i.modpack.is_empty() { "modpacks" } else { "custom" };
-        let f = self.lib.filter.clone();
-        let list: Vec<Instance> = self.ordered().into_iter().filter(|i| matches(i) && (f == "all" || kind_of(i) == f)).collect();
+        let list: Vec<Instance> = self.ordered().into_iter().filter(|i| matches(i)).collect();
 
         let list_view = self.lib.view == "list";
         let mut drop: Option<Vec<String>> = None;
@@ -152,7 +147,7 @@ impl App {
             ui.set_width(main_r.width());
             if list.is_empty() {
                 ui.add_space(50.0);
-                let t = if !q.is_empty() { "No instances match." } else if f == "modpacks" { "No modpacks yet. Find one under Browse › Modpacks." } else { "No instances here yet. Press New instance to make one." };
+                let t = if !q.is_empty() { "No instances match." } else { "No instances here yet. Press New instance to make one." };
                 ui.vertical_centered(|ui| ui.label(egui::RichText::new(t).color(MUTED)));
                 return;
             }

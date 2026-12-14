@@ -1012,15 +1012,12 @@ impl App {
         });
         set_h(ui, "Java & Memory");
         let default_mem = self.cfg.memory_mb;
-        srow(ui, "mem", "Memory", &format!("How much RAM this instance may use. 0 uses the launcher default ({default_mem} MB)."), |ui| {
-            let label = if self.inst.mem >= 1.0 { format!("{} MB", self.inst.mem as u32) } else { "Default".into() };
-            ui.add_sized([70.0, 20.0], egui::Label::new(egui::RichText::new(label).font(font(12.0, W::Regular)).color(MUTED)));
-            ui.spacing_mut().slider_width = 200.0;
-            let r = ui.add(egui::Slider::new(&mut self.inst.mem, 0.0..=16384.0).step_by(512.0).show_value(false).trailing_fill(true));
-            if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                let m = self.inst.mem as u32;
+        srow(ui, "mem", "Memory", &format!("How much RAM this instance may use. Leave the box empty to use the launcher default ({default_mem} MB)."), |ui| {
+            let mut m = self.inst.mem as u32;
+            if widgets::mem_slider(ui, Id::new(("inst-mem", &i.id)), &mut m, Some(default_mem), 420.0) {
                 save_inst(self, &i.id, |x| x.memory_mb = m);
             }
+            self.inst.mem = m as f32;
         });
         srow(ui, "java", "Java Arguments", "Extra arguments added when the game starts.", |ui| {
             let r = widgets::input(ui, &mut self.inst.jvm, "-XX:+UseZGC", 260.0);

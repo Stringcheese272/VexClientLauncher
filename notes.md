@@ -1,6 +1,5 @@
 # What's new
-- Your keybinds, Minecraft settings and VexClient settings now carry over to every instance. Change something in one, close the game, and the next instance you play has it too
-- Resource packs stay separate for each instance
-- You can turn this off in Settings, under Game
-- Updating a mod no longer leaves the old version behind, and installing a mod you already have replaces the old copy instead of adding a second one
-- Mods can't be updated or added while that instance's game is running (Windows locks them), and the launcher now tells you to close the game first
+- New memory slider: drag it up to all of your PC's memory, with marks at 2, 4, 8 and 16 GB, or type an exact amount in the box next to it
+- The Library shows all your instances together. Drag them into your own order, or pick a sort and they slide into place
+- Click outside a pop-up to close it
+- New installs start the game in Minecraft's own 854 × 480 window
