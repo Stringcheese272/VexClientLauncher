@@ -30,6 +30,7 @@ mod worlds;
 
 mod app;
 mod running;
+mod shared;
 mod skin;
 mod skin3d;
 mod bridge;

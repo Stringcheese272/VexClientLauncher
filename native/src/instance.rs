@@ -864,7 +864,9 @@ impl App {
                     p.rect_filled(up_r, CornerRadius::same(7), rgba(62, 207, 142, 0.15 * ut));
                 }
                 icons::paint(&p, if busy { "refresh" } else { "dl" }, up_r.center(), 16.0, rgb(0x3e, 0xcf, 0x8e));
-                if uresp.clicked() && !busy {
+                if uresp.clicked() && !busy && self.is_running(&i.id) {
+                    self.toast("Close Minecraft first: Windows won't let the launcher replace a mod the game is using.", true);
+                } else if uresp.clicked() && !busy {
                     self.inst.updating.insert(file.clone());
                     let (inst, k, f) = (i.clone(), kind.to_string(), file.clone());
                     let title2 = title.clone();

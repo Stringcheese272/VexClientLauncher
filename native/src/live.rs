@@ -130,6 +130,9 @@ async fn launch(id: String, ev: EvSender, games: std::sync::Arc<std::sync::Mutex
     let account = selected(&cfg).ok_or("Add an account first")?;
     let account = auth::ensure_fresh(&cfg, &account).await.map_err(err)?;
     let prepared = game::prepare(&cfg, &inst, &account).await.map_err(err)?;
+    if cfg.sync_settings {
+        crate::shared::load_into(&inst);
+    }
     crate::net::progress("Starting Minecraft", 1, 1);
 
     let mut cmd = tokio::process::Command::new(&prepared.java);
@@ -178,9 +181,19 @@ async fn launch(id: String, ev: EvSender, games: std::sync::Arc<std::sync::Mutex
         games.lock().unwrap().remove(&id);
         crate::running::forget(&id);
         add_play_time(&id, started.elapsed().as_secs());
+        save_shared(&id);
         ev.send(Ev::GameExit { id, code });
     });
     Ok(())
+}
+
+/// After a game closes, its settings become the ones every instance starts with.
+fn save_shared(id: &str) {
+    if Config::load().sync_settings {
+        if let Ok(inst) = instances::get(id) {
+            crate::shared::save_from(&inst);
+        }
+    }
 }
 
 fn add_play_time(id: &str, secs: u64) {
@@ -226,6 +239,7 @@ impl App {
                 games.lock().unwrap().remove(&id);
                 crate::running::forget(&id);
                 add_play_time(&id, instances::now().saturating_sub(rec.started));
+                save_shared(&id);
                 ev.send(Ev::GameExit { id, code: None });
             });
         }

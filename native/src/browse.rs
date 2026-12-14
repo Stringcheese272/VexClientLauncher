@@ -566,9 +566,17 @@ impl App {
         let Some(inst) = self.instance(id).cloned() else { return };
         let pid = s(&h, "project_id").to_string();
         let title = s(&h, "title").to_string();
+        if kind == "mod" && self.is_running(id) {
+            self.toast(format!("Close {} first: mods can't be added while Minecraft is running.", inst.name), true);
+            return;
+        }
         self.browse.installing.insert(pid.clone());
         self.run(async move {
-            let r = crate::modrinth::install(&inst, &pid, &kind).await;
+            let r = match crate::modrinth::install(&inst, &pid, &kind).await {
+                // A mod (or a dependency) that was already there in another version: keep only the new one.
+                Ok(files) if !kind.starts_with("datapack") => crate::modmeta::remove_other_versions(&inst, &kind, &files).await.map(|_| files),
+                r => r,
+            };
             Box::new(move |a: &mut App| {
                 a.browse.installing.remove(&pid);
                 match r {

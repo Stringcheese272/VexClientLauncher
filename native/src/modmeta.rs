@@ -244,10 +244,49 @@ pub async fn apply_update(inst: &Instance, kind: &str, file: &str, u: &Update) -
     let disabled = file.ends_with(".disabled");
     let tmp = dir.join(format!("{}.download", u.filename));
     crate::net::download(&crate::net::Dl { url: u.url.clone(), path: tmp.clone(), sha1: Some(u.sha1.clone()), size: Some(u.size) }).await?;
-    let _ = std::fs::remove_file(dir.join(file));
+    // The old file has to go first; if Windows won't let it (Minecraft has it open), stop here
+    // rather than leaving two versions of the same mod.
+    let old = dir.join(file);
+    if old.exists() {
+        if let Err(e) = std::fs::remove_file(&old) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(in_use(file, e));
+        }
+    }
     let name = if disabled { format!("{}.disabled", u.filename) } else { u.filename.clone() };
-    std::fs::rename(tmp, dir.join(name))?;
+    std::fs::rename(tmp, dir.join(&name))?;
+    remove_other_versions(inst, kind, &[name]).await?;
     Ok(())
+}
+
+fn in_use(file: &str, e: std::io::Error) -> anyhow::Error {
+    if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) {
+        anyhow::anyhow!("{file} is in use. Close Minecraft first, then try again.")
+    } else {
+        anyhow::anyhow!("couldn't remove {file}: {e}")
+    }
+}
+
+/// Deletes every other file that is a version of the same Modrinth project as one of `keep`
+/// (so installing or updating a mod never leaves two copies of it). Returns what was removed.
+pub async fn remove_other_versions(inst: &Instance, kind: &str, keep: &[String]) -> Result<Vec<String>> {
+    let metas = lookup(inst, kind).await;
+    let base = |n: &str| n.strip_suffix(".disabled").unwrap_or(n).to_string();
+    let keep_base: Vec<String> = keep.iter().map(|k| base(k)).collect();
+    let projects: std::collections::HashSet<String> = metas
+        .iter()
+        .filter(|(n, m)| keep_base.contains(&base(n)) && !m.project_id.is_empty())
+        .map(|(_, m)| m.project_id.clone())
+        .collect();
+    let dir = instances::content_dir(inst, kind);
+    let mut removed = Vec::new();
+    for (n, m) in &metas {
+        if projects.contains(&m.project_id) && !keep_base.contains(&base(n)) {
+            std::fs::remove_file(dir.join(n)).map_err(|e| in_use(n, e))?;
+            removed.push(n.clone());
+        }
+    }
+    Ok(removed)
 }
 
 fn urlenc(s: &str) -> String {
@@ -257,4 +296,35 @@ fn urlenc(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod dupe_tests {
+    use super::*;
+
+    /// Network test: an old BadOptimizations is replaced, not duplicated, when the mod is installed again.
+    #[test]
+    #[ignore]
+    fn install_replaces_old_version() {
+        let tmp = std::env::temp_dir().join(format!("vexdupetest-{}", std::process::id()));
+        std::env::set_var("USERPROFILE", &tmp);
+        std::env::set_var("HOME", &tmp);
+        let inst = Instance { id: "d".into(), mc_version: "1.21.11".into(), loader: "fabric".into(), ..Default::default() };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let dir = instances::content_dir(&inst, "mod");
+            std::fs::create_dir_all(&dir).unwrap();
+            let v: serde_json::Value = reqwest::get("https://api.modrinth.com/v2/project/badoptimizations/version?game_versions=%5B%221.21.11%22%5D&loaders=%5B%22fabric%22%5D").await.unwrap().json().await.unwrap();
+            let old = v.as_array().unwrap().iter().find(|x| x["version_number"] == "2.4.1").unwrap()["files"][0].clone();
+            let bytes = reqwest::get(old["url"].as_str().unwrap()).await.unwrap().bytes().await.unwrap();
+            std::fs::write(dir.join(old["filename"].as_str().unwrap()), &bytes).unwrap();
+            let files = crate::modrinth::install(&inst, "badoptimizations", "mod").await.unwrap();
+            let removed = remove_other_versions(&inst, "mod", &files).await.unwrap();
+            let left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            println!("installed {files:?} removed {removed:?} left {left:?}");
+            assert_eq!(removed, vec!["BadOptimizations-2.4.1-1.21.11.jar".to_string()]);
+            assert_eq!(left, files);
+        });
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

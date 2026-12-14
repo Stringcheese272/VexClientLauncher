@@ -189,6 +189,12 @@ impl Settings {
         if widgets::check(ui, &mut app.cfg.close_on_launch, "Minimize the launcher when the game starts").changed() {
             save = true;
         }
+        if widgets::check(ui, &mut app.cfg.sync_settings, "Share settings and keybinds between instances").changed() {
+            save = true;
+        }
+        if app.cfg.sync_settings {
+            ui.label(egui::RichText::new("Minecraft options, keybinds and VexClient settings carry over to every instance. Resource packs stay per instance.").size(12.0).color(crate::theme::MUTED));
+        }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             dialogs::field_label(ui, "Java executable");

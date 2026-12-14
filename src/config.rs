@@ -35,6 +35,8 @@ pub struct Config {
     pub java_path: String,
     pub jvm_args: String,
     pub close_on_launch: bool,
+    /// Every instance uses the same Minecraft options, keybinds and VexClient settings.
+    pub sync_settings: bool,
     pub selected_instance: String,
     pub selected_account: String,
 }
@@ -50,6 +52,7 @@ impl Default for Config {
             java_path: String::new(),
             jvm_args: String::new(),
             close_on_launch: false,
+            sync_settings: true,
             selected_instance: String::new(),
             selected_account: String::new(),
         }
