@@ -46,6 +46,7 @@ impl App {
                         a.toast(format!("{} imported", inst.name), false);
                         a.refresh();
                         a.open_instance(&inst.id, "overview", Page::Library);
+                        a.offer_vex(&inst);
                     }
                     Err(e) => {
                         a.toast(format!("{e:#}"), true);

@@ -615,6 +615,7 @@ impl App {
                             a.toast(format!("{title} is ready"), false);
                             a.refresh();
                             a.open_instance(&inst.id, "overview", Page::Library);
+                            a.offer_vex(&inst);
                         }
                         Err(e) => {
                             a.toast(format!("{e:#}"), true);

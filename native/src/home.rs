@@ -119,6 +119,7 @@ impl App {
         // the instance's own name big, its version under it
         let title = inst.as_ref().map(|i| widgets::ellipsize(&p, &i.name, &font(56.0, W::Black), r.width() - 10.0)).unwrap_or_else(|| "No version yet".into());
         let sub = match &inst {
+            Some(i) if i.vex && !i.modpack.is_empty() => format!("Modpack · VexClient · {}", covers::title(i)),
             Some(i) if i.vex => format!("VexClient · {}", covers::title(i)),
             Some(i) if !i.modpack.is_empty() => format!("Modpack · {}", covers::title(i)),
             Some(i) => covers::title(i),
@@ -568,7 +569,18 @@ pub fn news_id(p: &Value) -> u64 {
 }
 
 async fn fetch_news() -> Result<Vec<Value>, String> {
-    let res = crate::net::client().get("https://service.vexclient.dev/news").timeout(std::time::Duration::from_secs(10)).send().await.map_err(|e| e.to_string())?;
+    let mut res = Err(String::new());
+    for host in crate::vexsvc::hosts() {
+        match crate::net::client().get(format!("https://{host}/news")).timeout(std::time::Duration::from_secs(8)).send().await {
+            Ok(r) => {
+                crate::vexsvc::worked(host);
+                res = Ok(r);
+                break;
+            }
+            Err(e) => res = Err(e.to_string()),
+        }
+    }
+    let res = res?;
     if res.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(Vec::new());
     }

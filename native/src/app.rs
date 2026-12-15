@@ -405,6 +405,54 @@ impl App {
         self.modal_opened = self.now();
     }
 
+    /// After a modpack or another launcher's instance is imported: when it runs on a Fabric version
+    /// VexClient supports and doesn't have VexClient yet, ask whether to add it.
+    pub fn offer_vex(&mut self, inst: &crate::instances::Instance) {
+        if !wants_vex_offer(inst) {
+            return;
+        }
+        let id = inst.id.clone();
+        let name = inst.name.clone();
+        self.confirm(
+            &format!("Add VexClient to {name}?"),
+            &format!("{name} runs on Fabric {}, which VexClient supports. Adding it gives you VexClient's modules, HUD, cosmetics and in-game menu on top of the modpack's own mods. You can remove it later from the Mods tab.", inst.mc_version),
+            "Add VexClient",
+            false,
+            move |a| a.add_vex(id),
+        );
+    }
+
+    /// Turns an existing Fabric instance into a VexClient one and installs the mod and Fabric API now.
+    pub fn add_vex(&mut self, id: String) {
+        let mut inst = match crate::instances::get(&id) {
+            Ok(i) => i,
+            Err(e) => return self.toast(format!("{e:#}"), true),
+        };
+        inst.vex = true;
+        if let Err(e) = inst.save() {
+            return self.toast(format!("{e:#}"), true);
+        }
+        let cfg = self.cfg.clone();
+        self.progress = Some(("Adding VexClient".into(), 0, 0));
+        self.run(async move {
+            let r = async {
+                crate::vex::install(&cfg, &inst).await?;
+                crate::modrinth::ensure_fabric_api(&inst).await?;
+                anyhow::Ok(inst.name.clone())
+            }
+            .await;
+            Box::new(move |a: &mut App| {
+                a.progress = None;
+                a.refresh();
+                match r {
+                    Ok(n) => a.toast(format!("VexClient added to {n}"), false),
+                    // The flag stays on: the next launch installs it.
+                    Err(e) => a.toast(format!("VexClient will be added when you launch: {e:#}"), true),
+                }
+            }) as Apply
+        });
+    }
+
     pub fn confirm(&mut self, title: &str, text: &str, ok: &str, danger: bool, run: impl FnOnce(&mut App) + Send + 'static) {
         self.open_modal(crate::dialogs::Confirm { title: title.into(), text: text.into(), ok: ok.into(), danger, run: Some(Box::new(run)) });
     }
@@ -1171,5 +1219,62 @@ mod dim_tests {
         let modal = egui::LayerId::new(egui::Order::Foreground, id);
         assert_eq!(ctx.layer_id_at(Pos2::new(40.0, 650.0)), Some(modal));
         assert_ne!(ctx.layer_id_at(Pos2::new(950.0, 350.0)), Some(modal));
+    }
+}
+
+/// Whether an imported instance should be offered VexClient: Fabric, a version VexClient is built
+/// for, and no VexClient in it yet.
+pub fn wants_vex_offer(inst: &crate::instances::Instance) -> bool {
+    !inst.vex && inst.loader == "fabric" && crate::instances::vex_build_for(&inst.mc_version).is_some() && !crate::vex::has_jar(inst)
+}
+
+#[cfg(test)]
+mod vex_offer_tests {
+    use std::io::Write;
+
+    fn mrpack(dir: &std::path::Path, mc: &str) -> std::path::PathBuf {
+        let p = dir.join(format!("pack-{mc}.mrpack"));
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+        z.start_file("modrinth.index.json", zip::write::SimpleFileOptions::default()).unwrap();
+        let idx = serde_json::json!({ "formatVersion": 1, "game": "minecraft", "versionId": "1", "name": format!("Test Pack {mc}"), "files": [],
+            "dependencies": { "minecraft": mc, "fabric-loader": "0.17.2" } });
+        z.write_all(idx.to_string().as_bytes()).unwrap();
+        z.finish().unwrap();
+        p
+    }
+
+    /// Network test: imports a pack on a supported and an unsupported version, then adds VexClient
+    /// the way the dialog's button does.
+    #[test]
+    #[ignore]
+    fn imported_pack_gets_vex() {
+        let tmp = std::env::temp_dir().join(format!("vexoffertest-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("USERPROFILE", &tmp);
+        std::env::set_var("HOME", &tmp);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let old = crate::import::import_file(&mrpack(&tmp, "1.20.1"), "").await.unwrap();
+            assert!(!super::wants_vex_offer(&old), "1.20.1 isn't a VexClient version");
+
+            let inst = crate::import::import_file(&mrpack(&tmp, "26.1.2"), "").await.unwrap();
+            println!("imported {} ({} {}), vex={}", inst.name, inst.loader, inst.mc_version, inst.vex);
+            assert!(super::wants_vex_offer(&inst), "a 26.1 Fabric pack should be offered VexClient");
+
+            // what App::add_vex does
+            let mut inst = crate::instances::get(&inst.id).unwrap();
+            inst.vex = true;
+            inst.save().unwrap();
+            let jar = crate::vex::install(&crate::config::Config::default(), &inst).await.unwrap();
+            crate::modrinth::ensure_fabric_api(&inst).await.unwrap();
+            let mods: Vec<String> = std::fs::read_dir(inst.game_dir().join("mods")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            println!("mods now: {mods:?}");
+            assert!(mods.contains(&jar));
+            assert!(mods.iter().any(|m| m.starts_with("fabric-api")));
+            let again = crate::instances::get(&inst.id).unwrap();
+            assert!(again.vex && !again.modpack.is_empty());
+            assert!(!super::wants_vex_offer(&again), "no second offer once it has VexClient");
+        });
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

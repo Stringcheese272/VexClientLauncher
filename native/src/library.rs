@@ -276,7 +276,7 @@ impl App {
             widgets::badge(&p, Pos2::new(r.right() - 9.0, r.top() + 9.0), true, "Running", widgets::Badge::Ok);
         }
         let (ts, tb, sb) = if big { (24.0, 30.0, 12.0) } else if list { (16.0, 22.0, 6.0) } else { (21.0, 26.0, 9.0) };
-        let name = if inst.vex { inst.mc_version.clone() } else { inst.name.clone() };
+        let name = if inst.vex && inst.modpack.is_empty() { inst.mc_version.clone() } else { inst.name.clone() };
         let name = widgets::ellipsize(&p, &name, &font(ts, W::Bold), r.width() - 24.0);
         text_shadowed(&p, Pos2::new(r.left() + 12.0, r.bottom() - tb), Align2::LEFT_BOTTOM, &name, font(ts, W::Bold), FG);
         p.text(Pos2::new(r.left() + 12.0, r.bottom() - sb), Align2::LEFT_BOTTOM, format!("{} · {}", inst.mc_version, loader_name(inst)), font(11.0, W::Regular), FG2);
@@ -300,7 +300,7 @@ impl App {
             p.add(egui::epaint::RectShape::filled(art.shrink(1.0), CornerRadius { nw: 13, ne: 13, sw: 0, se: 0 }, white(t)).with_texture(tex.id(), uv));
         }
         gradient(&p, art, true, &[(0.0, rgba(21, 27, 35, 0.0)), (0.45, rgba(21, 27, 35, 0.0)), (1.0, SURFACE)]);
-        widgets::chip(&p, art.min + Vec2::new(12.0, 12.0), if i.vex { "VexClient" } else if !i.modpack.is_empty() { "Modpack" } else { "Custom" });
+        widgets::chip(&p, art.min + Vec2::new(12.0, 12.0), if !i.modpack.is_empty() { "Modpack" } else if i.vex { "VexClient" } else { "Custom" });
         let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(Pos2::new(r.left() + 16.0, art.bottom() + 6.0), r.max - Vec2::new(16.0, 16.0))).layout(egui::Layout::top_down(egui::Align::Min)));
         child.multiply_opacity(t);
         child.spacing_mut().item_spacing.y = 2.0;

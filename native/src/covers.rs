@@ -107,7 +107,7 @@ pub fn title(i: &Instance) -> String {
 }
 /// "Fabric 26.3" for VexClient instances, the name otherwise.
 pub fn title_rev(i: &Instance) -> String {
-    if i.vex { format!("{} {}", loader_name(i), i.mc_version) } else { i.name.clone() }
+    if i.vex && i.modpack.is_empty() { format!("{} {}", loader_name(i), i.mc_version) } else { i.name.clone() }
 }
 pub fn describe(i: &Instance) -> String {
     if !i.modpack.is_empty() {
