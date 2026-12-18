@@ -31,9 +31,10 @@ pub struct InstState {
     loaded_key: String,
     loaded_at: f64,
     shots: Vec<Entry>,
+    clips: Vec<crate::files::Clip>,
     worlds: Vec<World>,
     content: Vec<ContentFile>,
-    dp_world: String,
+    pub dp_world: String,
     c_filter: String,
     c_view: String,
     c_q: String,
@@ -71,6 +72,7 @@ impl Default for InstState {
             loaded_key: String::new(),
             loaded_at: -100.0,
             shots: Vec::new(),
+            clips: Vec::new(),
             worlds: Vec::new(),
             content: Vec::new(),
             dp_world: String::new(),
@@ -100,7 +102,7 @@ impl InstState {
     }
 }
 
-const TABS: [(&str, &str); 9] = [("overview", "Overview"), ("logs", "Logs"), ("screenshots", "Screenshots"), ("mod", "Mods"), ("shader", "Shaders"), ("resourcepack", "Textures"), ("worlds", "Worlds"), ("datapacks", "Data packs"), ("settings", "Settings")];
+const TABS: [(&str, &str); 10] = [("overview", "Overview"), ("logs", "Logs"), ("screenshots", "Screenshots"), ("clips", "Clips"), ("mod", "Mods"), ("shader", "Shaders"), ("resourcepack", "Textures"), ("worlds", "Worlds"), ("datapacks", "Data packs"), ("settings", "Settings")];
 
 fn level_of(l: &str) -> &'static str {
     if l.contains("ERROR") || l.contains("Exception") || l.contains("FATAL") {
@@ -194,6 +196,7 @@ impl App {
                 "overview" => self.tab_overview(&mut body, &i),
                 "logs" => self.tab_logs(&mut body, &i),
                 "screenshots" => self.tab_shots(&mut body, &i),
+                "clips" => self.tab_clips(&mut body, &i),
                 "worlds" => self.tab_worlds(&mut body, &i),
                 "datapacks" => self.tab_datapacks(&mut body, &i),
                 "settings" => self.tab_settings(&mut body, &i),
@@ -469,6 +472,92 @@ impl App {
             p.rect_stroke(r, CornerRadius::same(9), Stroke::new(1.0, if resp.hovered() { line2() } else { line() }), StrokeKind::Inside);
             if resp.clicked() {
                 self.open_modal(Viewer { id: i.id.clone(), name: name.clone() });
+            }
+        }
+    }
+
+    // ---------- clips ----------
+    fn tab_clips(&mut self, ui: &mut Ui, i: &Instance) {
+        if self.reload("", i) {
+            self.inst.clips = crate::files::clips(i);
+        }
+        let n = self.inst.clips.len();
+        let folder = tb_head_with(ui, "Clips", &format!("{n} clip{} · press F8 in game with VexClient to save one", if n == 1 { "" } else { "s" }));
+        if folder {
+            let d = crate::files::clips_dir(i);
+            let _ = std::fs::create_dir_all(&d);
+            let _ = open::that_detached(d);
+        }
+        if n == 0 {
+            empty(ui, if i.vex { "No clips yet. Turn on instant replay in VexClient's Clips menu, then press F8 in game." } else { "No clips yet. Clips are saved by VexClient: add it to this instance to record them." });
+            return;
+        }
+        let w = ui.available_width();
+        let cols = ((w + 10.0) / 260.0).floor().max(1.0) as usize;
+        let cw = (w - 10.0 * (cols as f32 - 1.0)) / cols as f32;
+        let ch = cw * 9.0 / 16.0;
+        let clips: Vec<(String, u64, Option<u64>, u64)> = self.inst.clips.iter().map(|c| (c.name.clone(), c.modified, c.ms, c.size)).collect();
+        let rows = n.div_ceil(cols);
+        let (grid, _) = ui.allocate_exact_size(Vec2::new(w, rows as f32 * (ch + 10.0) - 10.0), Sense::hover());
+        for (k, (name, modified, ms, size)) in clips.iter().enumerate() {
+            let r = Rect::from_min_size(Pos2::new(grid.left() + (k % cols) as f32 * (cw + 10.0), grid.top() + (k / cols) as f32 * (ch + 10.0)), Vec2::new(cw, ch));
+            if !ui.is_rect_visible(r) {
+                continue;
+            }
+            let resp = ui.interact(r, Id::new(("clip", name)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let t = hover_t(ui, resp.id, resp.hovered());
+            let p = ui.painter();
+            p.rect_filled(r, CornerRadius::same(9), rgb(0x16, 0x1b, 0x24));
+            let thumb = crate::files::clip_thumb(i, name);
+            let key = format!("clip:{}/{}/{}", i.id, name, modified);
+            if thumb.is_file() {
+                if let Some(tex) = self.img.get_with_max(&self.br, &key, false, 480, move || std::fs::read(&thumb).map_err(|e| e.to_string())) {
+                    cover_image(ui.painter(), &tex, r, 9.0, 1.0 + 0.04 * t, egui::Color32::WHITE);
+                }
+            }
+            let p = ui.painter();
+            gradient(&p.with_clip_rect(r.shrink(1.0)), Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 46.0), r.max), true, &[(0.0, black(0.0)), (1.0, black(0.8))]);
+            // play button
+            let c = r.center() - Vec2::new(0.0, 6.0);
+            p.circle_filled(c, 20.0 + 3.0 * t, black(0.45 + 0.2 * t));
+            p.circle_stroke(c, 20.0 + 3.0 * t, Stroke::new(1.5, white(0.5 + 0.4 * t)));
+            icons::paint(p, "play", c + Vec2::new(1.5, 0.0), 18.0, FG);
+            let title = widgets::ellipsize(p, name.trim_end_matches(".mp4"), &font(12.0, W::Semi), r.width() - 20.0);
+            p.text(Pos2::new(r.left() + 10.0, r.bottom() - 22.0), Align2::LEFT_BOTTOM, title, font(12.0, W::Semi), FG);
+            p.text(
+                Pos2::new(r.left() + 10.0, r.bottom() - 7.0),
+                Align2::LEFT_BOTTOM,
+                format!("{} {} · {:.1} MB", covers::date(*modified), covers::clock(std::time::UNIX_EPOCH + std::time::Duration::from_secs(*modified)), *size as f64 / 1_000_000.0),
+                font(11.0, W::Regular),
+                FG2,
+            );
+            if let Some(ms) = ms {
+                let s = ms / 1000;
+                let g = p.layout_no_wrap(format!("{}:{:02}", s / 60, s % 60), font(11.0, W::Semi), FG);
+                let br = Rect::from_min_size(Pos2::new(r.right() - 9.0 - g.size().x - 14.0, r.top() + 9.0), Vec2::new(g.size().x + 14.0, 20.0));
+                p.rect_filled(br, CornerRadius::same(6), black(0.7));
+                p.galley(Pos2::new(br.left() + 7.0, br.center().y - g.size().y / 2.0), g, FG);
+            }
+            p.rect_stroke(r, CornerRadius::same(9), Stroke::new(1.0, lerp_color(line(), line2(), t)), StrokeKind::Inside);
+            // delete, top-left, while hovered
+            let xr = Rect::from_min_size(r.min + Vec2::new(6.0, 6.0), Vec2::splat(28.0));
+            let xresp = ui.interact(xr, Id::new(("clipdel", name)), Sense::click()).on_hover_text("Delete clip");
+            if resp.hovered() || xresp.hovered() {
+                ui.painter().circle_filled(xr.center(), 14.0, black(0.55));
+                widgets::paint_ghost(ui, xr, &xresp, "trash", 14.0, FG2);
+            }
+            if xresp.clicked() {
+                let (id, nm) = (i.id.clone(), name.clone());
+                self.confirm(&format!("Delete {}?", name.trim_end_matches(".mp4")), "The clip is deleted from this PC. This can't be undone.", "Delete", true, move |a| {
+                    match instances::get(&id).and_then(|inst| crate::files::delete_clip(&inst, &nm)) {
+                        Ok(()) => a.toast("Clip deleted", false),
+                        Err(e) => a.toast(format!("{e:#}"), true),
+                    }
+                    a.inst.reload_soon();
+                });
+            } else if resp.clicked() {
+                // Plays in the PC's own video player.
+                let _ = open::that_detached(crate::files::clips_dir(i).join(name));
             }
         }
     }

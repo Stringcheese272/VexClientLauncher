@@ -62,18 +62,205 @@ impl App {
         self.import_run(format!("Importing {name}"), async move { crate::import::import_file(&path, "").await });
     }
 
-    /// Modpack files dropped on the window.
+    /// Files dropped on the window: mods, packs and worlds go into the open instance, modpacks become a new one.
     pub fn handle_drops(&mut self, ctx: &egui::Context) {
+        let target = if self.page == Page::Instance { self.instance(&self.inst.id).cloned() } else { None };
+        // While files are dragged over an open instance, show where they'll go.
+        if let Some(i) = &target {
+            if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+                let r = ctx.content_rect().shrink(10.0);
+                let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("dropzone")));
+                p.rect_filled(r, CornerRadius::same(16), rgba(8, 10, 14, 0.78));
+                p.rect_stroke(r, CornerRadius::same(16), Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+                p.text(r.center() - Vec2::new(0.0, 14.0), Align2::CENTER_CENTER, format!("Drop to add to {}", i.name), font(22.0, W::Bold), FG);
+                p.text(r.center() + Vec2::new(0.0, 16.0), Align2::CENTER_CENTER, "Mods, resource packs, shader packs, data packs, worlds or a modpack", font(13.0, W::Regular), FG2);
+            }
+        }
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if dropped.is_empty() || self.accounts.is_empty() {
             return;
         }
-        let Some(p) = dropped.into_iter().find(|p| p.extension().map(|e| e.eq_ignore_ascii_case("mrpack") || e.eq_ignore_ascii_case("zip")).unwrap_or(false)) else {
-            return self.toast("Drop a Modrinth modpack (.mrpack) to import it", true);
-        };
-        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        self.confirm(&format!("Import {name}?"), "The launcher makes a new instance from this modpack and downloads its mods. Your other instances aren't changed.", "Import", false, move |a| a.import_path(p));
+        let mut packs = Vec::new();
+        let mut items: Vec<(std::path::PathBuf, String)> = Vec::new();
+        let mut unknown = 0;
+        for p in dropped {
+            match drop_kind(&p) {
+                Some("modpack") => packs.push(p),
+                Some(k) => items.push((p, k.to_string())),
+                None => unknown += 1,
+            }
+        }
+        if !items.is_empty() {
+            let Some(inst) = target else {
+                return self.toast("Open an instance, then drop mods, packs or worlds on it to add them", true);
+            };
+            if items.iter().any(|(_, k)| k == "mod") && self.is_running(&inst.id) {
+                return self.toast(format!("{} is running. Close Minecraft first, then drop the mods again.", inst.name), true);
+            }
+            let (dps, rest): (Vec<_>, Vec<_>) = items.into_iter().partition(|(_, k)| k == "datapack");
+            if !rest.is_empty() {
+                self.drop_into(inst.clone(), rest);
+            }
+            if !dps.is_empty() {
+                // Data packs belong to one world: the one picked on the Data packs tab, or ask.
+                let preset = Some(self.inst.dp_world.clone()).filter(|w| !w.is_empty());
+                let i2 = inst.clone();
+                self.pick_world(&inst, preset, Box::new(move |a: &mut App, w: Option<String>| {
+                    if let Some(w) = w {
+                        a.drop_into(i2, dps.into_iter().map(|(p, _)| (p, format!("datapack:{w}"))).collect());
+                    }
+                }));
+            }
+        } else if let Some(p) = packs.into_iter().next() {
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            self.confirm(&format!("Import {name}?"), "The launcher makes a new instance from this modpack and downloads its mods. Your other instances aren't changed.", "Import", false, move |a| a.import_path(p));
+        } else if unknown > 0 {
+            self.toast("Drop mods (.jar), resource, shader or data packs, worlds, or a Modrinth modpack (.mrpack)", true);
+        }
     }
+
+    /// Copies dropped files and folders into an instance off the UI thread, then reports what landed.
+    fn drop_into(&mut self, inst: crate::instances::Instance, items: Vec<(std::path::PathBuf, String)>) {
+        self.progress = Some((format!("Adding to {}", inst.name), 0, 0));
+        self.run(async move {
+            let i2 = inst.clone();
+            let results = tokio::task::spawn_blocking(move || items.iter().map(|(p, k)| place(&i2, p, k).map(|n| (n, k.clone())).map_err(|e| format!("{}: {e:#}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))).collect::<Vec<_>>())
+                .await
+                .unwrap_or_default();
+            let added: Vec<(String, String)> = results.iter().filter_map(|r| r.as_ref().ok().cloned()).collect();
+            let mods: Vec<String> = added.iter().filter(|(_, k)| k == "mod").map(|(n, _)| n.clone()).collect();
+            // A newer copy of a mod that's already installed replaces the old file, like an update does.
+            let replaced = if mods.is_empty() { Vec::new() } else { crate::modmeta::remove_other_versions(&inst, "mod", &mods).await.unwrap_or_default() };
+            Box::new(move |a: &mut App| {
+                a.progress = None;
+                for e in results.iter().filter_map(|r| r.as_ref().err()) {
+                    a.toast(format!("Couldn't add {e}"), true);
+                }
+                if !added.is_empty() {
+                    let label = |k: &str| match k {
+                        "mod" => "mod",
+                        "resourcepack" => "resource pack",
+                        "shader" => "shader pack",
+                        "world" => "world",
+                        _ => "data pack",
+                    };
+                    let msg = if added.len() == 1 {
+                        format!("Added {} to {}", added[0].0, inst.name)
+                    } else {
+                        let kinds: std::collections::BTreeSet<&str> = added.iter().map(|(_, k)| label(k)).collect();
+                        let noun = if kinds.len() == 1 { format!("{}s", label(&added[0].1)) } else { "files".into() };
+                        format!("Added {} {noun} to {}", added.len(), inst.name)
+                    };
+                    a.toast(msg, false);
+                    a.note(format!("Dropped into {}: {}", inst.name, added.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")), false);
+                }
+                if !replaced.is_empty() {
+                    a.toast(format!("Replaced the older {}", replaced.join(", ")), false);
+                }
+                a.inst.reload_soon();
+            }) as Apply
+        });
+    }
+}
+
+/// What a dropped file or folder is: "mod", "resourcepack", "shader", "datapack", "world" or "modpack".
+fn drop_kind(p: &std::path::Path) -> Option<&'static str> {
+    if p.is_dir() {
+        let has = |n: &str| p.join(n).exists();
+        return if has("level.dat") {
+            Some("world")
+        } else if has("shaders") {
+            Some("shader")
+        } else if has("pack.mcmeta") {
+            Some(if has("data") && !has("assets") { "datapack" } else { "resourcepack" })
+        } else {
+            None
+        };
+    }
+    let ext = p.extension()?.to_string_lossy().to_lowercase();
+    match ext.as_str() {
+        "jar" => Some("mod"),
+        "mrpack" => Some("modpack"),
+        "zip" => {
+            let zip = zip::ZipArchive::new(std::fs::File::open(p).ok()?).ok()?;
+            let names: Vec<&str> = zip.file_names().collect();
+            let any = |f: &dyn Fn(&str) -> bool| names.iter().any(|n| f(n));
+            if any(&|n| n == "modrinth.index.json") {
+                Some("modpack")
+            } else if any(&|n| n == "level.dat" || (n.ends_with("/level.dat") && n.matches('/').count() == 1)) {
+                Some("world")
+            } else if any(&|n| n.starts_with("shaders/")) {
+                Some("shader")
+            } else if any(&|n| n == "pack.mcmeta") {
+                Some(if any(&|n| n.starts_with("data/")) && !any(&|n| n.starts_with("assets/")) { "datapack" } else { "resourcepack" })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A free name in `dir`: `name`, else "name (2)", "name (3)"...
+fn free_name(dir: &std::path::Path, name: &str) -> String {
+    if !dir.join(name).exists() {
+        return name.to_string();
+    }
+    (2..).map(|n| format!("{name} ({n})")).find(|n| !dir.join(n).exists()).unwrap()
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)?.flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if e.file_type()?.is_dir() { copy_dir(&src, &dst)? } else { std::fs::copy(&src, &dst).map(|_| ())? }
+    }
+    Ok(())
+}
+
+/// Puts one dropped file or folder where it belongs in the instance. Returns the name it got there.
+fn place(inst: &crate::instances::Instance, p: &std::path::Path, kind: &str) -> anyhow::Result<String> {
+    use anyhow::Context;
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).context("no file name")?;
+    if kind == "world" {
+        let saves = inst.game_dir().join("saves");
+        std::fs::create_dir_all(&saves)?;
+        if p.is_dir() {
+            let n = free_name(&saves, &name);
+            copy_dir(p, &saves.join(&n))?;
+            return Ok(n);
+        }
+        // A zipped world: level.dat sits at the top or inside one folder.
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(p)?)?;
+        let level = zip.file_names().find(|n| *n == "level.dat" || (n.ends_with("/level.dat") && n.matches('/').count() == 1)).context("no level.dat")?.to_string();
+        let prefix = level.strip_suffix("level.dat").unwrap_or("").to_string();
+        let base = if prefix.is_empty() { p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "World".into()) } else { prefix.trim_end_matches('/').to_string() };
+        let n = free_name(&saves, &base);
+        let out = saves.join(&n);
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i)?;
+            let Some(rel) = f.enclosed_name() else { continue };
+            let Ok(rel) = rel.strip_prefix(&prefix) else { continue };
+            let dst = out.join(rel);
+            if f.is_dir() {
+                std::fs::create_dir_all(&dst)?;
+            } else {
+                if let Some(d) = dst.parent() {
+                    std::fs::create_dir_all(d)?;
+                }
+                std::io::copy(&mut f, &mut std::fs::File::create(&dst)?)?;
+            }
+        }
+        return Ok(n);
+    }
+    let dir = crate::instances::content_dir(inst, kind);
+    std::fs::create_dir_all(&dir)?;
+    if p.is_dir() {
+        copy_dir(p, &dir.join(&name))?;
+    } else {
+        std::fs::copy(p, dir.join(&name))?;
+    }
+    Ok(name)
 }
 
 // ---------- settings ----------
@@ -552,4 +739,77 @@ fn empty(ui: &mut Ui, title: &str, sub: &str) {
             ui.label(egui::RichText::new(sub).font(font(12.0, W::Regular)).color(MUTED));
         }
     });
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use std::io::Write;
+
+    fn zip_with(dir: &std::path::Path, name: &str, entries: &[&str]) -> std::path::PathBuf {
+        let p = dir.join(name);
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+        for e in entries {
+            z.start_file(*e, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b"{}").unwrap();
+        }
+        z.finish().unwrap();
+        p
+    }
+
+    #[test]
+    fn sorts_and_places_dropped_files() {
+        let d = std::env::temp_dir().join(format!("vexdroptest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::env::set_var("USERPROFILE", d.join("home"));
+        std::env::set_var("HOME", d.join("home"));
+        let jar = zip_with(&d, "sodium-0.6.jar", &["fabric.mod.json"]);
+        let rp = zip_with(&d, "Faithful.zip", &["pack.mcmeta", "assets/minecraft/x.png"]);
+        let sh = zip_with(&d, "Complementary.zip", &["shaders/final.fsh"]);
+        let dp = zip_with(&d, "Terralith.zip", &["pack.mcmeta", "data/t/worldgen/x.json"]);
+        let w1 = zip_with(&d, "Skyblock.zip", &["Skyblock/level.dat", "Skyblock/region/r.0.0.mca"]);
+        let w2 = zip_with(&d, "flat.zip", &["level.dat", "region/r.0.0.mca"]);
+        let mp = zip_with(&d, "pack.zip", &["modrinth.index.json"]);
+        let mr = zip_with(&d, "pack.mrpack", &["modrinth.index.json"]);
+        let junk = zip_with(&d, "photos.zip", &["a.jpg", "deep/x/level.dat"]);
+        let txt = d.join("notes.txt");
+        std::fs::write(&txt, "hi").unwrap();
+        let rpdir = d.join("MyPack");
+        std::fs::create_dir_all(rpdir.join("assets")).unwrap();
+        std::fs::write(rpdir.join("pack.mcmeta"), "{}").unwrap();
+        let wdir = d.join("Old World");
+        std::fs::create_dir_all(wdir.join("region")).unwrap();
+        std::fs::write(wdir.join("level.dat"), "x").unwrap();
+        std::fs::write(wdir.join("region/r.0.0.mca"), "x").unwrap();
+        let k = |p: &std::path::Path| super::drop_kind(p);
+        assert_eq!(k(&jar), Some("mod"));
+        assert_eq!(k(&rp), Some("resourcepack"));
+        assert_eq!(k(&sh), Some("shader"));
+        assert_eq!(k(&dp), Some("datapack"));
+        assert_eq!(k(&w1), Some("world"));
+        assert_eq!(k(&w2), Some("world"));
+        assert_eq!(k(&mp), Some("modpack"));
+        assert_eq!(k(&mr), Some("modpack"));
+        assert_eq!(k(&junk), None);
+        assert_eq!(k(&txt), None);
+        assert_eq!(k(&rpdir), Some("resourcepack"));
+        assert_eq!(k(&wdir), Some("world"));
+
+        let inst = crate::instances::Instance { id: "droptest".into(), ..Default::default() };
+        let g = inst.game_dir();
+        for (p, kind) in [(&jar, "mod"), (&rp, "resourcepack"), (&sh, "shader"), (&rpdir, "resourcepack"), (&w1, "world"), (&dp, "datapack:Skyblock"), (&w2, "world"), (&wdir, "world"), (&w1, "world")] {
+            let n = super::place(&inst, p, kind).unwrap();
+            println!("{kind:<20} -> {n}");
+        }
+        assert!(g.join("mods/sodium-0.6.jar").is_file());
+        assert!(g.join("resourcepacks/Faithful.zip").is_file());
+        assert!(g.join("resourcepacks/MyPack/pack.mcmeta").is_file());
+        assert!(g.join("shaderpacks/Complementary.zip").is_file());
+        assert!(g.join("saves/Skyblock/level.dat").is_file() && g.join("saves/Skyblock/region/r.0.0.mca").is_file());
+        assert!(g.join("saves/Skyblock/datapacks/Terralith.zip").is_file());
+        assert!(g.join("saves/flat/level.dat").is_file());
+        assert!(g.join("saves/Old World/region/r.0.0.mca").is_file());
+        assert!(g.join("saves/Skyblock (2)/level.dat").is_file(), "a second copy gets its own folder");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

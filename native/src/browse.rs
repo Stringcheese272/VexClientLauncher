@@ -628,7 +628,7 @@ impl App {
     }
 
     /// Data packs go into one world: use `preset` if it's still there, otherwise ask.
-    fn pick_world(&mut self, t: &Instance, preset: Option<String>, then: Box<dyn FnOnce(&mut App, Option<String>) + Send>) {
+    pub fn pick_world(&mut self, t: &Instance, preset: Option<String>, then: Box<dyn FnOnce(&mut App, Option<String>) + Send>) {
         let worlds = crate::worlds::worlds(t);
         if worlds.is_empty() {
             self.toast(format!("{} has no worlds yet. Make one in game first.", t.name), true);

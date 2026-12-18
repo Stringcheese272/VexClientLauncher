@@ -1,4 +1,4 @@
 # What's new
-- When you import a modpack on a version VexClient supports, the launcher asks if you want to add VexClient to it
-- Modpacks with VexClient keep their own name in the Library
-- If the VexClient server can't be reached at its usual address, the launcher automatically tries backup addresses, so news and the Wardrobe keep working
+- New Clips tab next to Screenshots: see every VexClient clip with its thumbnail and length, click to play it, or delete it
+- Drag files onto an instance to add them: mods, resource packs, shader packs, data packs and worlds all go to the right place
+- Dropping a newer version of a mod you already have replaces the old one
