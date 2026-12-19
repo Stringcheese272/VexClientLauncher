@@ -99,7 +99,7 @@ fn steve(ctx: &egui::Context) -> TextureHandle {
 }
 
 pub fn loader_name(i: &Instance) -> &'static str {
-    if i.loader == "fabric" { "Fabric" } else { "Vanilla" }
+    crate::loaders::name(&i.loader)
 }
 /// "26.3 Fabric"
 pub fn title(i: &Instance) -> String {
@@ -116,7 +116,7 @@ pub fn describe(i: &Instance) -> String {
     if i.vex {
         return format!("VexClient on Fabric {}, with 80+ built-in modules for HUD, visuals and utility, all in one in-game menu.", i.mc_version);
     }
-    format!("{} {}.{}", loader_name(i), i.mc_version, if i.loader == "fabric" { " Add any Fabric mods from Browse." } else { "" })
+    format!("{} {}.{}", loader_name(i), i.mc_version, if i.loader != "vanilla" && !i.loader.is_empty() { " Add mods from Browse." } else { "" })
 }
 
 pub fn fmt_num(n: f64) -> String {

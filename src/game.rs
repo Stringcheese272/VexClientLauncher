@@ -12,7 +12,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-const FABRIC_META: &str = "https://meta.fabricmc.net/v2";
 
 pub async fn manifest() -> Result<Value> {
     let cache = config::dir("versions").join("version_manifest_v2.json");
@@ -35,10 +34,12 @@ pub async fn releases() -> Result<Vec<String>> {
 }
 
 pub async fn fabric_loaders(mc: &str) -> Result<Vec<Value>> {
-    let v: Value = net::get_json(&format!("{FABRIC_META}/versions/loader/{mc}")).await?;
-    Ok(v.as_array()
-        .map(|a| a.iter().map(|x| serde_json::json!({ "version": x["loader"]["version"], "stable": x["loader"]["stable"] })).collect())
-        .unwrap_or_default())
+    crate::loaders::meta_loaders("fabric", mc).await
+}
+
+/// The Java version a Minecraft version runs on.
+pub async fn java_major(mc: &str) -> Result<u32> {
+    Ok(version_json(mc).await?["javaVersion"]["majorVersion"].as_u64().unwrap_or(21) as u32)
 }
 
 async fn version_json(mc: &str) -> Result<Value> {
@@ -61,28 +62,6 @@ async fn version_json(mc: &str) -> Result<Value> {
     std::fs::create_dir_all(path.parent().unwrap())?;
     std::fs::write(&path, &text)?;
     Ok(serde_json::from_str(&text)?)
-}
-
-async fn fabric_profile(mc: &str, loader: &str) -> Result<Value> {
-    let loader = if loader.is_empty() {
-        let list = fabric_loaders(mc).await?;
-        list.iter()
-            .find(|l| l["stable"].as_bool() == Some(true))
-            .or_else(|| list.first())
-            .and_then(|l| l["version"].as_str())
-            .map(String::from)
-            .ok_or_else(|| anyhow!("Fabric doesn't support Minecraft {mc} yet"))?
-    } else {
-        loader.to_string()
-    };
-    let id = format!("fabric-loader-{loader}-{mc}");
-    let path = config::dir("versions").join(&id).join(format!("{id}.json"));
-    if let Some(v) = config::read_json::<Value>(&path) {
-        return Ok(v);
-    }
-    let v: Value = net::get_json(&format!("{FABRIC_META}/versions/loader/{mc}/{loader}/profile/json")).await?;
-    config::write_json(&path, &v)?;
-    Ok(v)
 }
 
 // ---------- rules ----------
@@ -177,21 +156,48 @@ fn collect_libs(version: &Value, fabric: Option<&Value>, features: &HashMap<&str
             }
         }
     }
+    // The loader's libraries (Fabric, Quilt, Forge, NeoForge profile).
     if let Some(fabric) = fabric {
         for lib in fabric["libraries"].as_array().into_iter().flatten() {
+            if !allowed(lib.get("rules"), features) {
+                continue;
+            }
             let name = lib["name"].as_str().unwrap_or_default();
+            // Natives the loader brings (Legacy Fabric's own LWJGL 2): the Windows classifier jar,
+            // replacing vanilla's natives for the same library.
+            if let Some(cls) = lib["natives"]["windows"].as_str() {
+                let cls = cls.replace("${arch}", "64");
+                let Some((rel, _)) = maven(&format!("{name}:{cls}")) else { continue };
+                let ga: String = name.split(':').take(2).collect::<Vec<_>>().join(":");
+                out.retain(|l| !(l.native && l.key.starts_with(&format!("{ga}:"))));
+                let base = lib["url"].as_str().unwrap_or("https://libraries.minecraft.net/");
+                let path = libdir.join(&rel);
+                let dl = Dl { url: format!("{}/{rel}", base.trim_end_matches('/')), path: path.clone(), sha1: None, size: None };
+                out.push(Lib { key: format!("{name}:{cls}"), path, dl: Some(dl), native: true });
+                continue;
+            }
             let Some((rel, key)) = maven(name) else { continue };
-            let base = lib["url"].as_str().unwrap_or("https://maven.fabricmc.net/");
-            let path = libdir.join(&rel);
-            let dl = Dl {
-                url: format!("{}/{rel}", base.trim_end_matches('/')),
-                path: path.clone(),
-                sha1: lib["sha1"].as_str().map(String::from),
-                size: lib["size"].as_u64(),
+            let art = &lib["downloads"]["artifact"];
+            let (path, dl) = if art.is_object() {
+                // Forge/NeoForge style. An empty url means the installer made the file itself.
+                let path = libdir.join(art["path"].as_str().unwrap_or(&rel));
+                let dl = art["url"].as_str().filter(|u| !u.is_empty()).map(|url| Dl {
+                    url: url.to_string(),
+                    path: path.clone(),
+                    sha1: art["sha1"].as_str().map(String::from),
+                    size: art["size"].as_u64(),
+                });
+                (path, dl)
+            } else {
+                // Fabric/Quilt style: a maven repository and the artifact's name.
+                let base = lib["url"].as_str().unwrap_or("https://maven.fabricmc.net/");
+                let path = libdir.join(&rel);
+                let dl = Dl { url: format!("{}/{rel}", base.trim_end_matches('/')), path: path.clone(), sha1: lib["sha1"].as_str().map(String::from), size: lib["size"].as_u64() };
+                (path, Some(dl))
             };
-            // Fabric's copy wins (e.g. a newer ASM): drop the vanilla one with the same key.
+            // The loader's copy wins (e.g. a newer ASM): drop the vanilla one with the same key.
             out.retain(|l| l.key != key);
-            out.push(Lib { key, path, dl: Some(dl), native: false });
+            out.push(Lib { key, path, dl, native: false });
         }
     }
     out
@@ -285,11 +291,33 @@ pub async fn prepare(cfg: &Config, inst: &Instance, account: &Account) -> Result
     let mc = inst.mc_version.as_str();
     net::progress(&format!("Getting Minecraft {mc}"), 0, 1);
     let version = version_json(mc).await?;
-    let fabric = if inst.loader == "fabric" {
-        net::progress("Getting Fabric", 0, 1);
-        Some(fabric_profile(mc, &inst.loader_version).await?)
+    let fabric = if inst.loader != "vanilla" && !inst.loader.is_empty() {
+        let support = crate::loaders::support().await;
+        let lname = crate::loaders::name(&inst.loader);
+        if support.known() && !support.supports(&inst.loader, mc) {
+            bail!("{lname} doesn't support Minecraft {mc}. Pick another loader or version in the instance's settings.");
+        }
+        // Forge/NeoForge installers need the vanilla game files first.
+        if matches!(inst.loader.as_str(), "forge" | "neoforge") {
+            let client = &version["downloads"]["client"];
+            net::download(&Dl {
+                url: client["url"].as_str().unwrap_or_default().into(),
+                path: config::dir("versions").join(mc).join(format!("{mc}.jar")),
+                sha1: client["sha1"].as_str().map(String::from),
+                size: client["size"].as_u64(),
+            })
+            .await?;
+        }
+        net::progress(&format!("Getting {lname}"), 0, 1);
+        crate::loaders::profile(&inst.loader, mc, &inst.loader_version).await?
     } else {
         None
+    };
+    // Forge/NeoForge expect the game jar under their own version id (their arguments name it).
+    let profile_id = fabric.as_ref().and_then(|f| f["id"].as_str()).map(String::from);
+    let jar_id = match (&profile_id, inst.loader.as_str()) {
+        (Some(id), "forge" | "neoforge") => id.clone(),
+        _ => mc.to_string(),
     };
 
     let java = if !cfg.java_path.trim().is_empty() {
@@ -307,11 +335,12 @@ pub async fn prepare(cfg: &Config, inst: &Instance, account: &Account) -> Result
     // Files
     let libs = collect_libs(&version, fabric.as_ref(), &features);
     let client = &version["downloads"]["client"];
-    let client_jar = config::dir("versions").join(mc).join(format!("{mc}.jar"));
+    let vanilla_jar = config::dir("versions").join(mc).join(format!("{mc}.jar"));
+    let client_jar = config::dir("versions").join(&jar_id).join(format!("{jar_id}.jar"));
     let mut dls: Vec<Dl> = libs.iter().filter_map(|l| l.dl.clone()).collect();
     dls.push(Dl {
         url: client["url"].as_str().unwrap_or_default().into(),
-        path: client_jar.clone(),
+        path: vanilla_jar.clone(),
         sha1: client["sha1"].as_str().map(String::from),
         size: client["size"].as_u64(),
     });
@@ -319,10 +348,16 @@ pub async fn prepare(cfg: &Config, inst: &Instance, account: &Account) -> Result
     // launcher shows as-is in Game output (and still writes logs/latest.log).
     let log_arg: Option<String> = None;
     net::download_all("Downloading libraries", dls).await?;
+    if client_jar != vanilla_jar && std::fs::metadata(&client_jar).map(|m| m.len()) .ok() != std::fs::metadata(&vanilla_jar).map(|m| m.len()).ok() {
+        std::fs::create_dir_all(client_jar.parent().unwrap())?;
+        std::fs::copy(&vanilla_jar, &client_jar)?;
+    }
     let (asset_index, asset_dls) = asset_downloads(&version).await?;
     net::download_all("Downloading assets", asset_dls).await?;
 
-    let natives = config::dir("versions").join(mc).join("natives");
+    // A loader with its own natives (Legacy Fabric) gets its own folder, so they don't mix with vanilla's.
+    let natives_id = if libs.iter().any(|l| l.native && l.key.contains("legacyfabric")) { profile_id.clone().unwrap_or_else(|| mc.to_string()) } else { mc.to_string() };
+    let natives = config::dir("versions").join(&natives_id).join("natives");
     extract_natives(&libs, &natives)?;
 
     // Mods
@@ -331,14 +366,16 @@ pub async fn prepare(cfg: &Config, inst: &Instance, account: &Account) -> Result
     if inst.vex {
         net::progress("Updating VexClient", 0, 1);
         vex::install(cfg, inst).await.context("installing VexClient")?;
-        net::progress("Checking Fabric API", 0, 1);
-        if let Err(e) = modrinth::ensure_fabric_api(inst).await {
-            // Fine offline if it is already there; ensure_fabric_api only downloads when missing.
-            return Err(e.context("installing Fabric API"));
+        if matches!(inst.loader.as_str(), "fabric" | "quilt") {
+            net::progress("Checking Fabric API", 0, 1);
+            if let Err(e) = modrinth::ensure_fabric_api(inst).await {
+                // Fine offline if it is already there; ensure_fabric_api only downloads when missing.
+                return Err(e.context("installing Fabric API"));
+            }
         }
     }
     // Instances made elsewhere (imported, modpacks) that carry the VexClient jar get it kept current too.
-    else if inst.loader == "fabric" && crate::instances::vex_build_for(&inst.mc_version).is_some() && vex::has_jar(inst) {
+    else if crate::instances::vex_supports(&inst.mc_version, &inst.loader) && vex::has_jar(inst) {
         net::progress("Updating VexClient", 0, 1);
         if let Err(e) = vex::install(cfg, inst).await {
             eprintln!("couldn't update VexClient in {}: {e:#}", inst.id);
@@ -354,7 +391,7 @@ pub async fn prepare(cfg: &Config, inst: &Instance, account: &Account) -> Result
 
     let vars: HashMap<&str, String> = HashMap::from([
         ("auth_player_name", account.name.clone()),
-        ("version_name", mc.to_string()),
+        ("version_name", profile_id.clone().filter(|_| jar_id != mc).unwrap_or_else(|| mc.to_string())),
         ("game_directory", game_dir.to_string_lossy().into_owned()),
         ("assets_root", config::dir("assets").to_string_lossy().into_owned()),
         ("assets_index_name", asset_index),
@@ -388,7 +425,14 @@ pub async fn prepare(cfg: &Config, inst: &Instance, account: &Account) -> Result
     if let Some(a) = log_arg {
         args.push(a);
     }
-    push_args(&version["arguments"]["jvm"], &features, &vars, &mut args);
+    if version["arguments"]["jvm"].is_array() {
+        push_args(&version["arguments"]["jvm"], &features, &vars, &mut args);
+    } else {
+        // Minecraft before 1.13 lists no JVM arguments: these are what its launcher always added.
+        args.push(expand("-Djava.library.path=${natives_directory}", &vars));
+        args.push("-cp".into());
+        args.push(expand("${classpath}", &vars));
+    }
     if let Some(f) = &fabric {
         push_args(&f["arguments"]["jvm"], &features, &vars, &mut args);
     }
@@ -399,6 +443,13 @@ pub async fn prepare(cfg: &Config, inst: &Instance, account: &Account) -> Result
         .ok_or_else(|| anyhow!("no main class"))?;
     args.push(main_class.to_string());
     push_args(&version["arguments"]["game"], &features, &vars, &mut args);
+    // Minecraft before 1.13: one string of game arguments.
+    if let Some(old) = version["minecraftArguments"].as_str() {
+        args.extend(old.split_whitespace().map(|a| expand(a, &vars)));
+        if !cfg.fullscreen {
+            args.extend(["--width".into(), width.to_string(), "--height".into(), height.to_string()]);
+        }
+    }
     if let Some(f) = &fabric {
         push_args(&f["arguments"]["game"], &features, &vars, &mut args);
     }
@@ -406,4 +457,101 @@ pub async fn prepare(cfg: &Config, inst: &Instance, account: &Account) -> Result
         args.push("--fullscreen".into());
     }
     Ok(Prepared { java, args, game_dir })
+}
+
+#[cfg(test)]
+mod loader_launch_tests {
+    use super::*;
+    use std::io::BufRead;
+
+    /// Installs and starts the game for each "loader:mc" in VEX_LOADER_CASES (default: one of each
+    /// loader) in a separate launcher home, and passes when every one reaches its sound engine
+    /// (the game is up and showing its menus). Run with:
+    /// VEX_TEST_HOME=C:/gtmp/vexloadertest cargo test loader_launch -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn every_loader_starts() {
+        let home = std::env::var("VEX_TEST_HOME").unwrap_or_else(|_| "C:/gtmp/vexloadertest".into());
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var("USERPROFILE", &home);
+        let cases = std::env::var("VEX_LOADER_CASES").unwrap_or_else(|_| "vanilla:1.8.9,legacyfabric:1.8.9,fabric:1.21.5,quilt:1.21.11,neoforge:1.21.11,forge:1.21.11".into());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let account = crate::auth::offline("LoaderTest").unwrap();
+        let cfg = Config::default();
+        let mut failed = Vec::new();
+        for case in cases.split(',') {
+            let (loader, mc) = case.split_once(':').unwrap();
+            let name = format!("t-{loader}-{mc}");
+            let inst = crate::instances::list().into_iter().find(|i| i.name == name).unwrap_or_else(|| crate::instances::create(&name, mc, loader, "", false).unwrap());
+            let t0 = std::time::Instant::now();
+            let prepared = match rt.block_on(prepare(&cfg, &inst, &account)) {
+                Ok(p) => p,
+                Err(e) => {
+                    println!("{case}: PREPARE FAILED: {e:#}");
+                    failed.push(case.to_string());
+                    continue;
+                }
+            };
+            println!("{case}: prepared in {:.0}s", t0.elapsed().as_secs_f32());
+            let mut child = std::process::Command::new(&prepared.java)
+                .args(&prepared.args)
+                .current_dir(&prepared.game_dir)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::inherit())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            let out = child.stdout.take().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            let started = std::time::Instant::now();
+            let home = home.clone();
+            let mut ok = false;
+            let mut last = Vec::new();
+            while started.elapsed().as_secs() < 300 {
+                match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                    Ok(line) => {
+                        if line.contains("Sound engine started") {
+                            ok = true;
+                            // VEX_TEST_LINGER=<seconds> keeps the game open a little longer (to reach the title screen).
+                            let linger = std::env::var("VEX_TEST_LINGER").ok().and_then(|v| v.parse().ok()).unwrap_or(0u64);
+                            std::thread::sleep(std::time::Duration::from_secs(linger));
+                            // VEX_TEST_SNAP=<script> takes a screenshot of the game window: <script> <pid> <png>.
+                            if let Ok(snap) = std::env::var("VEX_TEST_SNAP") {
+                                let png = format!("{home}/snap-{}.png", case.replace(':', "-"));
+                                let _ = std::process::Command::new("powershell").args(["-NoProfile", "-File", &snap, &pid.to_string(), &png]).output();
+                            }
+                            break;
+                        }
+                        last.push(line);
+                        if last.len() > 12 {
+                            last.remove(0);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if let Ok(Some(_)) = child.try_wait() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            // Stop only the game this test started, by its PID.
+            let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+            let _ = child.wait();
+            if ok {
+                println!("{case}: STARTED in {:.0}s (pid {pid})", started.elapsed().as_secs_f32());
+            } else {
+                println!("{case}: DID NOT START. Last output:\n  {}", last.join("\n  "));
+                failed.push(case.to_string());
+            }
+        }
+        assert!(failed.is_empty(), "failed: {failed:?}");
+    }
 }

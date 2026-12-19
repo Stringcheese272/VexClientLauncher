@@ -37,16 +37,32 @@ pub async fn install(_cfg: &Config, inst: &Instance) -> Result<String> {
             bail!("Couldn't reach the VexClient website to get the mod: {e:#}");
         }
     };
-    let name = format!("vexclient-{version}+{build}.jar");
+    // Fabric and Quilt share one jar; NeoForge and Forge each have their own.
+    let suffix = match inst.loader.as_str() {
+        "neoforge" => "-neoforge",
+        "forge" => "-forge",
+        _ => "",
+    };
+    let name = format!("vexclient-{version}+{build}{suffix}.jar");
     let path = mods.join(&name);
     // The site can replace a jar under the same name (JAR_BUILD goes up): remember which one we have.
     let marker = inst.dir().join("vexclient-jar.txt");
     let want = format!("{name} build {jar_build}");
     let have = std::fs::read_to_string(&marker).unwrap_or_default();
     if have.trim() != want || !path.exists() {
-        let _ = std::fs::remove_file(&path);
-        let url = format!("{SITE}/jars/{build}/vexclient-{version}%2B{build}.jar?b={jar_build}");
-        net::download(&Dl { url, path: path.clone(), sha1: None, size: None }).await?;
+        // Download beside it first: if the site doesn't have it, the jar already installed stays.
+        let part = mods.join(format!("{name}.part"));
+        let _ = std::fs::remove_file(&part);
+        let url = format!("{SITE}/jars/{build}/vexclient-{version}%2B{build}{suffix}.jar?b={jar_build}");
+        if let Err(e) = net::download(&Dl { url, path: part.clone(), sha1: None, size: None }).await {
+            let _ = std::fs::remove_file(&part);
+            if let Some(existing) = installed(inst) {
+                eprintln!("couldn't update VexClient, keeping {existing}: {e:#}");
+                return Ok(existing);
+            }
+            return Err(e);
+        }
+        std::fs::rename(&part, &path)?;
         std::fs::write(&marker, &want)?;
     }
 

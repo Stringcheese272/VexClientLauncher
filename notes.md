@@ -1,4 +1,6 @@
 # What's new
-- New Clips tab next to Screenshots: see every VexClient clip with its thumbnail and length, click to play it, or delete it
-- Drag files onto an instance to add them: mods, resource packs, shader packs, data packs and worlds all go to the right place
-- Dropping a newer version of a mod you already have replaces the old one
+- VexClient now runs on Minecraft 1.21.9 to 26.3 with Fabric, Quilt, NeoForge and Forge. On 26.1, NeoForge and Forge need 26.1.2
+- New loaders: Quilt, NeoForge, Forge and Legacy Fabric. Loaders that don't work with the version you picked are grayed out
+- Quilt now installs the newest loader instead of an old one
+- If a VexClient update fails to download, your current VexClient is kept instead of being removed
+- New GitHub button

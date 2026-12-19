@@ -24,14 +24,15 @@ pub async fn search(query: &str, kind: &str, mc: &str, loader: &str, categories:
     // Data packs are "mod" projects with the datapack loader; modpacks are limited to Fabric ones.
     let mut facets = match kind {
         "datapack" => vec![json!(["project_type:mod"]), json!(["categories:datapack"])],
-        "modpack" => vec![json!(["project_type:modpack"]), json!(["categories:fabric"])],
+        "modpack" => vec![json!(["project_type:modpack"]), json!(["categories:fabric", "categories:quilt", "categories:forge", "categories:neoforge"])],
         _ => vec![json!([format!("project_type:{kind}")])],
     };
     if !mc.is_empty() && kind != "modpack" {
         facets.push(json!([format!("versions:{mc}")]));
     }
     if kind == "mod" && !loader.is_empty() && loader != "vanilla" {
-        facets.push(json!([format!("categories:{loader}")]));
+        // One facet group: any of the loader's names (a Quilt instance also takes Fabric mods).
+        facets.push(json!(crate::loaders::modrinth_loaders(loader).iter().map(|l| format!("categories:{l}")).collect::<Vec<_>>()));
     }
     // Each chosen category must match (separate facet groups are ANDed).
     for c in categories.iter().take(8) {
@@ -68,7 +69,7 @@ pub async fn categories(kind: &str) -> Result<Vec<Value>> {
 async fn pick_version(project: &str, kind: &str, inst: &Instance) -> Result<Value> {
     let mut url = format!("{API}/project/{}/version?game_versions={}", enc(project), enc(&json!([inst.mc_version]).to_string()));
     if kind == "mod" {
-        url.push_str(&format!("&loaders={}", enc(&json!([inst.loader]).to_string())));
+        url.push_str(&format!("&loaders={}", enc(&json!(crate::loaders::modrinth_loaders(&inst.loader)).to_string())));
     } else if kind.starts_with("datapack:") {
         url.push_str(&format!("&loaders={}", enc(&json!(["datapack"]).to_string())));
     }
@@ -76,13 +77,13 @@ async fn pick_version(project: &str, kind: &str, inst: &Instance) -> Result<Valu
     versions
         .as_array()
         .and_then(|v| v.first().cloned())
-        .ok_or_else(|| anyhow!("No version of this project works with {} {}", inst.loader, inst.mc_version))
+        .ok_or_else(|| anyhow!("No version of this project works with {} {}", crate::loaders::name(&inst.loader), inst.mc_version))
 }
 
 /// Installs a project into the instance, with its required dependencies when it is a mod.
 pub async fn install(inst: &Instance, project: &str, kind: &str) -> Result<Vec<String>> {
     if kind == "mod" && inst.loader == "vanilla" {
-        bail!("Mods need a Fabric instance");
+        bail!("Mods need a modded instance (Fabric, Quilt, Forge or NeoForge)");
     }
     let mut installed = Vec::new();
     let mut seen = HashSet::new();

@@ -126,11 +126,11 @@ fn inside(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(root.join(p))
 }
 
-/// Makes a new Fabric instance from the newest Fabric version of a Modrinth modpack.
+/// Makes a new instance from the newest version of a Modrinth modpack (Fabric, Quilt, Forge or NeoForge).
 pub async fn install_modpack(project: &str, title: &str) -> Result<Instance> {
-    let url = format!("{API}/project/{project}/version?loaders=%5B%22fabric%22%5D");
+    let url = format!("{API}/project/{project}/version?loaders=%5B%22fabric%22,%22quilt%22,%22forge%22,%22neoforge%22%5D");
     let versions: Value = net::get_json(&url).await?;
-    let version = versions.as_array().and_then(|v| v.first()).ok_or_else(|| anyhow!("This modpack has no Fabric version"))?;
+    let version = versions.as_array().and_then(|v| v.first()).ok_or_else(|| anyhow!("This modpack has no version the launcher can run"))?;
     let files = version["files"].as_array().cloned().unwrap_or_default();
     let file = files
         .iter()
@@ -152,6 +152,21 @@ pub async fn install_modpack(project: &str, title: &str) -> Result<Instance> {
     result
 }
 
+/// The loader a .mrpack's dependencies name, as (loader, version in the launcher's format).
+fn pack_loader(deps: &Value, mc: &str) -> Option<(&'static str, String)> {
+    if let Some(v) = deps["fabric-loader"].as_str() {
+        return Some(("fabric", v.into()));
+    }
+    if let Some(v) = deps["quilt-loader"].as_str() {
+        return Some(("quilt", v.into()));
+    }
+    if let Some(v) = deps["neoforge"].as_str() {
+        return Some(("neoforge", v.into()));
+    }
+    // Forge versions are kept as "<mc>-<forge>", the way Forge's own files name them.
+    deps["forge"].as_str().map(|v| ("forge", if v.starts_with(&format!("{mc}-")) { v.into() } else { format!("{mc}-{v}") }))
+}
+
 pub async fn unpack(mrpack: &Path, title: &str) -> Result<Instance> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(mrpack)?)?;
     let index: Value = {
@@ -161,10 +176,10 @@ pub async fn unpack(mrpack: &Path, title: &str) -> Result<Instance> {
     };
     let deps = &index["dependencies"];
     let mc = deps["minecraft"].as_str().ok_or_else(|| anyhow!("the modpack doesn't say its Minecraft version"))?;
-    let loader_version = deps["fabric-loader"].as_str().ok_or_else(|| anyhow!("Only Fabric modpacks are supported"))?;
+    let (loader, loader_version) = pack_loader(deps, mc).ok_or_else(|| anyhow!("The modpack doesn't say which mod loader it uses"))?;
 
     let name = if title.trim().is_empty() { index["name"].as_str().unwrap_or("Modpack") } else { title };
-    let mut inst = instances::create(name, mc, "fabric", loader_version, false)?;
+    let mut inst = instances::create(name, mc, loader, &loader_version, false)?;
     inst.modpack = name.to_string();
     inst.save()?;
     let root = inst.game_dir();

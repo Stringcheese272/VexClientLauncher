@@ -15,6 +15,8 @@ mod import;
 mod instances;
 #[path = "../../src/java.rs"]
 mod java;
+#[path = "../../src/loaders.rs"]
+mod loaders;
 #[path = "../../src/modrinth.rs"]
 mod modrinth;
 #[path = "../../src/net.rs"]

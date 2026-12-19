@@ -4,7 +4,27 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The Minecraft versions VexClient is built for.
-pub const VEX_VERSIONS: [&str; 4] = ["1.21.11", "26.1", "26.2", "26.3"];
+pub const VEX_VERSIONS: [&str; 6] = ["1.21.9", "1.21.10", "1.21.11", "26.1", "26.2", "26.3"];
+
+/// The versions as people read them: "1.21.9-26.3".
+pub fn vex_range() -> String {
+    format!("{}-{}", VEX_VERSIONS[0], VEX_VERSIONS[VEX_VERSIONS.len() - 1])
+}
+
+/// The loaders a VexClient build runs on. Quilt runs the Fabric jar; NeoForge and Forge have their own
+/// jars (vexclient-<v>+<mc>-neoforge.jar, ...-forge.jar).
+pub fn vex_loaders(_build: &str) -> &'static [&'static str] {
+    &["fabric", "quilt", "neoforge", "forge"]
+}
+
+/// The one Minecraft version a build's NeoForge and Forge jars run on, when the build covers several:
+/// the 26.1 build is made against 26.1.2, and NeoForge and Forge changed too much between 26.1.x releases.
+pub fn vex_forge_only(build: &str) -> Option<&'static str> {
+    match build {
+        "26.1" => Some("26.1.2"),
+        _ => None,
+    }
+}
 
 /// Azure app (client) ID used for Microsoft sign-in when config.json leaves it empty.
 /// Put your own here, or in config.json as "msa_client_id".

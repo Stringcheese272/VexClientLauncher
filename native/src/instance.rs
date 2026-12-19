@@ -1047,14 +1047,16 @@ impl App {
             self.inst.win_h = i.height.to_string();
             self.inst.mem = i.memory_mb as f32;
         }
-        if i.loader == "fabric" && self.inst.loaders_for != i.mc_version {
-            self.inst.loaders_for = i.mc_version.clone();
+        let modded = i.loader != "vanilla" && !i.loader.is_empty();
+        let key = format!("{}|{}", i.loader, i.mc_version);
+        if modded && self.inst.loaders_for != key {
+            self.inst.loaders_for = key;
             self.inst.loaders = None;
-            let mc = i.mc_version.clone();
+            let (mc, loader) = (i.mc_version.clone(), i.loader.clone());
             self.run(async move {
-                let r = crate::game::fabric_loaders(&mc).await;
+                let r = crate::loaders::versions(&loader, &mc).await;
                 Box::new(move |a: &mut App| {
-                    a.inst.loaders = Some(r.map(|l| l.iter().take(30).filter_map(|v| v["version"].as_str().map(String::from)).collect()).unwrap_or_default());
+                    a.inst.loaders = Some(r.map(|l| l.into_iter().take(30).collect()).unwrap_or_default());
                 }) as Apply
             });
         }
@@ -1089,12 +1091,14 @@ impl App {
                 crate::library::open_folder(i);
             }
         });
-        let fabric = i.loader == "fabric";
-        srow(ui, "layers", "Fabric Loader", if fabric { "Which Fabric Loader version to run." } else { "Vanilla instances don't use a loader." }, |ui| {
-            let mut opts = vec![(String::new(), "Newest stable".to_string())];
+        let lname = crate::loaders::name(&i.loader);
+        let title = if modded { format!("{lname} Version") } else { "Mod Loader".to_string() };
+        let about = if modded { format!("Which {lname} version to run. Changing it installs that version on the next launch.") } else { "Vanilla instances don't use a loader.".to_string() };
+        srow(ui, "layers", &title, &about, |ui| {
+            let mut opts = vec![(String::new(), if i.loader == "forge" { "Recommended".to_string() } else { "Newest stable".to_string() })];
             opts.extend(self.inst.loaders.clone().unwrap_or_default().into_iter().map(|v| (v.clone(), v)));
             let mut v = i.loader_version.clone();
-            let changed = ui.add_enabled_ui(fabric, |ui| widgets::dropdown(ui, "is-loader", &mut v, &opts, 180.0)).inner;
+            let changed = ui.add_enabled_ui(modded, |ui| widgets::dropdown(ui, "is-loader", &mut v, &opts, 180.0)).inner;
             if changed {
                 save_inst(self, &i.id, |x| x.loader_version = v.clone());
             }

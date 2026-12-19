@@ -12,9 +12,9 @@ pub struct Instance {
     pub name: String,
     /// Minecraft version id, e.g. "1.21.11" or "26.1.2".
     pub mc_version: String,
-    /// "fabric" or "vanilla"
+    /// "vanilla", "fabric", "quilt", "forge", "neoforge" or "legacyfabric" (see loaders::ALL)
     pub loader: String,
-    /// Fabric loader version; empty = newest stable.
+    /// Loader version; empty = the newest stable (Forge: recommended).
     pub loader_version: String,
     /// Install and keep VexClient up to date in this instance.
     pub vex: bool,
@@ -67,6 +67,14 @@ pub fn vex_build_for(mc: &str) -> Option<&'static str> {
     VEX_VERSIONS.iter().copied().find(|v| *v == minor && v.starts_with("26."))
 }
 
+/// Whether VexClient runs on this Minecraft version with this loader.
+pub fn vex_supports(mc: &str, loader: &str) -> bool {
+    vex_build_for(mc).is_some_and(|b| {
+        config::vex_loaders(b).contains(&loader)
+            && (!matches!(loader, "neoforge" | "forge") || config::vex_forge_only(b).is_none_or(|only| only == mc))
+    })
+}
+
 pub fn list() -> Vec<Instance> {
     let mut out: Vec<Instance> = std::fs::read_dir(instances_dir())
         .map(|rd| rd.flatten().filter_map(|e| config::read_json(&e.path().join("instance.json"))).collect())
@@ -99,8 +107,11 @@ pub fn create(name: &str, mc: &str, loader: &str, loader_version: &str, vex: boo
     if name.is_empty() {
         bail!("Give the instance a name");
     }
-    if vex && (loader != "fabric" || vex_build_for(mc).is_none()) {
-        bail!("VexClient needs Fabric on {}", VEX_VERSIONS.join(", "));
+    if vex && vex_build_for(mc).is_none() {
+        bail!("VexClient is made for Minecraft {}", config::vex_range());
+    }
+    if vex && !vex_supports(mc, loader) {
+        bail!("VexClient doesn't run on {} for Minecraft {mc}", crate::loaders::name(loader));
     }
     let base = slug(name);
     let mut id = base.clone();

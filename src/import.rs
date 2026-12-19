@@ -60,11 +60,10 @@ fn count(dir: &Path, ext: Option<&str>) -> usize {
 fn found(source: &str, name: &str, dir: PathBuf, mc: &str, loader: &str, loader_version: &str, last_played: u64) -> Found {
     let loader = loader.to_lowercase();
     let (supported, reason) = match loader.as_str() {
-        "fabric" | "vanilla" if !mc.is_empty() => (true, String::new()),
-        "fabric" | "vanilla" => (false, "Its Minecraft version isn't known".to_string()),
-        "legacyfabric" | "legacy fabric" => (false, "Legacy Fabric isn't supported".to_string()),
+        "fabric" | "vanilla" | "quilt" | "forge" | "neoforge" | "legacyfabric" if !mc.is_empty() => (true, String::new()),
+        "fabric" | "vanilla" | "quilt" | "forge" | "neoforge" | "legacyfabric" => (false, "Its Minecraft version isn't known".to_string()),
         "" => (false, "Its mod loader isn't known".to_string()),
-        other => (false, format!("{} isn't supported; only Fabric and vanilla are", nice_loader(other))),
+        other => (false, format!("{} isn't supported", nice_loader(other))),
     };
     let saves = if dir.join("saves").is_dir() { dir.join("saves") } else { dir.join("worlds") };
     Found {
@@ -396,7 +395,12 @@ pub async fn import(key: &str, name: &str, worlds: bool) -> Result<Instance> {
         bail!("{}", f.reason);
     }
     let name = if name.trim().is_empty() { f.name.clone() } else { name.trim().to_string() };
-    let mut inst = instances::create(&name, &f.mc_version, &f.loader, if f.loader == "fabric" { &f.loader_version } else { "" }, false)?;
+    // Loader versions are kept in each loader's own format; Forge's is "<mc>-<forge>".
+    let lv = match f.loader.as_str() {
+        "forge" if !f.loader_version.is_empty() && !f.loader_version.starts_with(&format!("{}-", f.mc_version)) => format!("{}-{}", f.mc_version, f.loader_version),
+        _ => f.loader_version.clone(),
+    };
+    let mut inst = instances::create(&name, &f.mc_version, &f.loader, &lv, false)?;
     inst.modpack = format!("Imported from {}", f.source);
     inst.save()?;
 

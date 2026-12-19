@@ -133,17 +133,17 @@ impl App {
         let kind = self.browse.kind.clone();
         let t = if kind == "modpack" { None } else { self.target_inst() };
         if let Some(t) = &t {
-            if kind == "mod" && t.loader != "fabric" {
+            if kind == "mod" && crate::loaders::modrinth_loaders(&t.loader).is_empty() {
                 self.browse.hits.clear();
                 self.browse.total = 0;
                 self.browse.searching = false;
-                self.browse.error = format!("{} is a vanilla instance, so it can't run mods. Pick a Fabric instance above.", t.name);
+                self.browse.error = format!("{} is a vanilla instance, so it can't run mods. Pick a modded instance above.", t.name);
                 return;
             }
         }
         self.browse.searching = true;
+        let loader = if kind == "mod" { t.as_ref().map(|t| t.loader.clone()).unwrap_or_else(|| "fabric".into()) } else { String::new() };
         let mc = t.map(|t| t.mc_version).unwrap_or_default();
-        let loader = if kind == "mod" { "fabric" } else { "" }.to_string();
         let (q, cats, offset, sort) = (self.browse.q.clone(), self.browse.cats.iter().cloned().collect::<Vec<_>>(), self.browse.offset, self.browse.sort.clone());
         self.run(async move {
             let r = crate::modrinth::search(&q, &kind, &mc, &loader, &cats, offset, &sort).await;
@@ -879,7 +879,7 @@ impl InstallInto {
     }
     fn fits(&self, i: &Instance) -> bool {
         let has = |k: &str, v: &str| self.hit[k].as_array().map(|a| a.iter().any(|x| x.as_str() == Some(v))).unwrap_or(false);
-        has("versions", &i.mc_version) && (self.kind != "mod" || (i.loader == "fabric" && has("categories", "fabric")))
+        has("versions", &i.mc_version) && (self.kind != "mod" || crate::loaders::modrinth_loaders(&i.loader).iter().any(|l| has("categories", l)))
     }
 }
 
@@ -978,7 +978,10 @@ impl Modal for InstallInto {
             let kind = self.kind.clone();
             let mut ni = crate::library::NewInstance::new(Some(Box::new(move |a: &mut App, _: Option<Instance>| a.open_modal(InstallInto::new(hit, kind)))));
             ni.only = Some(self.hit["versions"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default());
-            ni.fabric_only = self.kind == "mod";
+            if self.kind == "mod" {
+                let has = |v: &str| self.hit["categories"].as_array().map(|a| a.iter().any(|x| x.as_str() == Some(v))).unwrap_or(false);
+                ni.allowed = Some(crate::loaders::ALL.iter().map(|(k, _)| k.to_string()).filter(|k| crate::loaders::modrinth_loaders(k).iter().any(|l| has(l))).collect());
+            }
             ni.title = Some(title);
             app.open_modal(ni);
             return false;

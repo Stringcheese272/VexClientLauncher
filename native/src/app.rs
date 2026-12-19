@@ -784,14 +784,14 @@ impl App {
         widgets::paint_ghost(ui, fr, &friends, "friends", 17.0, FG2);
         egui::Popup::menu(&friends).align(egui::RectAlign::BOTTOM_END).gap(10.0).width(250.0).frame(widgets::menu_frame(12, 18)).show(|ui| friends_card(ui));
         rx -= 36.0;
-        // client settings, then links: Discord, the website, CheeseWork Studios
+        // client settings, then links: Discord, GitHub, the website, CheeseWork Studios
         let nav_right = rect.center().x + total / 2.0 + 10.0;
         // room the Update button needs, so the links make way for it rather than it covering the tabs
         let upd_ver = self.update.as_ref().map(|r| r.version.clone());
         let upd_label = |short: bool| match &upd_ver { Some(rel) if !short => format!("Update to {rel}"), Some(_) => "Update".to_string(), None => String::new() };
         let upd_w = |s: &str| if s.is_empty() { 0.0 } else { p.layout_no_wrap(s.to_string(), font(12.0, W::Bold), FG).size().x + 24.0 + 6.0 };
         let need = upd_w(&upd_label(true));
-        for (id, icon, tip) in [("tb-settings", "gear", "Settings"), ("tb-discord", "discord", "Discord"), ("tb-site", "globe", "VexClient website"), ("tb-cheese", "cheese", "CheeseWork Studios")] {
+        for (id, icon, tip) in [("tb-settings", "gear", "Settings"), ("tb-discord", "discord", "Discord"), ("tb-github", "github", "VexClient on GitHub"), ("tb-site", "globe", "VexClient website"), ("tb-cheese", "cheese", "CheeseWork Studios")] {
             let r = Rect::from_center_size(Pos2::new(rx - 17.0, cy), Vec2::splat(34.0));
             // in a narrow window the links make way for the page tabs
             if r.left() - need < nav_right {
@@ -803,6 +803,7 @@ impl App {
                 match id {
                     "tb-settings" => self.open_settings("game"),
                     "tb-discord" => { let _ = open::that_detached("https://dc.vexclient.dev"); }
+                    "tb-github" => { let _ = open::that_detached("https://github.com/Stringcheese272/VexClient"); }
                     "tb-site" => { let _ = open::that_detached("https://vexclient.dev"); }
                     _ => { let _ = open::that_detached("https://cheesework.dev"); }
                 }
@@ -1164,6 +1165,12 @@ impl eframe::App for App {
                     self.go(Page::Home);
                     self.open_settings(tab);
                 }
+                Some(("newinst", rest)) => {
+                    // newinst:<loader>:<mc>, e.g. newinst:neoforge:1.21.11 (VEX_DEV_OPEN=ni-mc opens a dropdown)
+                    self.go(Page::Library);
+                    let (loader, mc) = rest.split_once(':').unwrap_or((rest, ""));
+                    self.open_modal(crate::library::NewInstance::dev(loader, mc));
+                }
                 _ if p == "import" => {
                     self.go(Page::Library);
                     self.open_import("");
@@ -1222,10 +1229,10 @@ mod dim_tests {
     }
 }
 
-/// Whether an imported instance should be offered VexClient: Fabric, a version VexClient is built
-/// for, and no VexClient in it yet.
+/// Whether an imported instance should be offered VexClient: a version and loader VexClient runs on,
+/// and no VexClient in it yet.
 pub fn wants_vex_offer(inst: &crate::instances::Instance) -> bool {
-    !inst.vex && inst.loader == "fabric" && crate::instances::vex_build_for(&inst.mc_version).is_some() && !crate::vex::has_jar(inst)
+    !inst.vex && crate::instances::vex_supports(&inst.mc_version, &inst.loader) && !crate::vex::has_jar(inst)
 }
 
 #[cfg(test)]

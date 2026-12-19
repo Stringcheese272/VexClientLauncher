@@ -248,9 +248,21 @@ pub fn chip(p: &egui::Painter, pos: Pos2, text: &str) -> Rect {
 
 /// The old UI's custom dropdown: a button showing the choice, and a menu under it.
 pub fn dropdown(ui: &mut Ui, id: &str, value: &mut String, options: &[(String, String)], width: f32) -> bool {
-    let label = options.iter().find(|(k, _)| k == value).map(|(_, l)| l.clone()).unwrap_or_else(|| value.clone());
+    let opts: Vec<(String, String, Option<String>)> = options.iter().map(|(k, l)| (k.clone(), l.clone(), None)).collect();
+    dropdown_with(ui, id, value, &opts, width)
+}
+
+/// A dropdown whose options can be unavailable: (value, label, Some(why)) is shown grayed out and
+/// can't be picked; hovering it says why.
+pub fn dropdown_with(ui: &mut Ui, id: &str, value: &mut String, options: &[(String, String, Option<String>)], width: f32) -> bool {
+    let label = options.iter().find(|(k, _, _)| k == value).map(|(_, l, _)| l.clone()).unwrap_or_else(|| value.clone());
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
     let pid = ui.id().with(("dd", id));
+    #[cfg(debug_assertions)]
+    if std::env::var("VEX_DEV_OPEN").ok().as_deref() == Some(id) && options.len() > 2 && ui.ctx().cumulative_frame_nr() > 90 && !ui.ctx().data(|d| d.get_temp::<bool>(pid.with("dev")).unwrap_or(false)) {
+        ui.ctx().data_mut(|d| d.insert_temp(pid.with("dev"), true));
+        egui::Popup::open_id(ui.ctx(), pid);
+    }
     let open = egui::Popup::is_id_open(ui.ctx(), pid);
     let t = hover_t(ui, resp.id, resp.hovered());
     let p = ui.painter();
@@ -264,8 +276,12 @@ pub fn dropdown(ui: &mut Ui, id: &str, value: &mut String, options: &[(String, S
     egui::Popup::menu(&resp).id(pid).width(width.max(140.0)).frame(menu_frame(10, 5)).show(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            for (k, l) in options {
+            for (k, l, off) in options {
                 let on = k == value;
+                if let Some(why) = off {
+                    disabled_item(ui, l, on).on_hover_text(why.as_str());
+                    continue;
+                }
                 if menu_item(ui, l, None, on, false).clicked() {
                     *value = k.clone();
                     changed = true;
@@ -275,6 +291,18 @@ pub fn dropdown(ui: &mut Ui, id: &str, value: &mut String, options: &[(String, S
         });
     });
     changed
+}
+
+/// A menu row that can't be picked: dimmed, no hover highlight, the normal cursor.
+fn disabled_item(ui: &mut Ui, label: &str, on: bool) -> Response {
+    let w = ui.available_width().max(150.0);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
+    let p = ui.painter();
+    p.text(Pos2::new(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, label, font(13.0, W::Regular), white(0.26));
+    if on {
+        p.text(Pos2::new(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, "✓", font(12.0, W::Semi), white(0.26));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::NotAllowed)
 }
 
 pub fn menu_frame(radius: u8, pad: i8) -> egui::Frame {

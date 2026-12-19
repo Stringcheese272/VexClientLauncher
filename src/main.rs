@@ -7,6 +7,7 @@ mod files;
 mod game;
 mod instances;
 mod java;
+mod loaders;
 mod modrinth;
 mod net;
 mod updater;

@@ -509,16 +509,71 @@ pub struct NewInstance {
     loader: String,
     all: Option<Vec<String>>,
     slot: Option<Slot>,
+    /// Which versions each loader supports (fetched in the background; last run's copy until then).
+    support: crate::loaders::Support,
+    support_slot: Option<std::sync::Arc<std::sync::Mutex<Option<crate::loaders::Support>>>>,
     /// From the Browse install popup: only versions the project supports, and what to do after.
     pub only: Option<Vec<String>>,
-    pub fabric_only: bool,
+    /// From Browse when installing a mod: the loaders the mod is made for (the others are grayed out).
+    pub allowed: Option<Vec<String>>,
     pub title: Option<String>,
     pub after: Option<After>,
 }
 
 impl NewInstance {
     pub fn new(after: Option<After>) -> Self {
-        NewInstance { name: String::new(), vex: true, mc: String::new(), loader: "fabric".into(), all: None, slot: None, only: None, fabric_only: false, title: None, after }
+        NewInstance { name: String::new(), vex: true, mc: String::new(), loader: "fabric".into(), all: None, slot: None, support: crate::loaders::cached(), support_slot: None, only: None, allowed: None, title: None, after }
+    }
+
+    #[cfg(debug_assertions)]
+    /// "vex-<loader>" starts with Install VexClient ticked.
+    pub fn dev(loader: &str, mc: &str) -> Self {
+        let mut n = Self::new(None);
+        n.vex = loader.starts_with("vex-");
+        let loader = loader.trim_start_matches("vex-");
+        n.loader = loader.into();
+        n.mc = mc.into();
+        n
+    }
+
+    /// Why this loader can't be picked right now, or None if it can.
+    fn loader_off(&self, loader: &str) -> Option<String> {
+        let name = crate::loaders::name(loader);
+        if self.vex && !self.vex_runs(loader, &self.mc) {
+            return Some(if self.mc.is_empty() || crate::instances::vex_build_for(&self.mc).is_none() {
+                format!("VexClient doesn't run on {name}")
+            } else {
+                format!("VexClient doesn't run on {name} for {}", self.mc)
+            });
+        }
+        if let Some(allowed) = &self.allowed {
+            if !allowed.iter().any(|a| a == loader) {
+                return Some(format!("This mod isn't made for {name}"));
+            }
+        }
+        if !self.mc.is_empty() && self.support.known() && !self.support.supports(loader, &self.mc) {
+            return Some(format!("{name} doesn't support Minecraft {}", self.mc));
+        }
+        None
+    }
+
+    /// Why this Minecraft version can't be picked with the chosen loader, or None if it can.
+    fn version_off(&self, mc: &str) -> Option<String> {
+        if self.vex && !self.vex_runs(&self.loader, mc) {
+            return Some(format!("VexClient doesn't run on {} for {mc}", crate::loaders::name(&self.loader)));
+        }
+        if self.support.known() && !self.support.supports(&self.loader, mc) {
+            return Some(format!("{} doesn't support Minecraft {mc}", crate::loaders::name(&self.loader)));
+        }
+        None
+    }
+
+    /// Whether VexClient runs on the loader for that version (any version, when none is picked yet).
+    fn vex_runs(&self, loader: &str, mc: &str) -> bool {
+        if mc.is_empty() || crate::instances::vex_build_for(mc).is_none() {
+            return crate::config::VEX_VERSIONS.iter().any(|b| crate::config::vex_loaders(b).contains(&loader));
+        }
+        crate::instances::vex_supports(mc, loader)
     }
 
     fn list(&self) -> Vec<String> {
@@ -548,9 +603,30 @@ impl Modal for NewInstance {
                 self.all = Some(v);
             }
         }
+        if self.support_slot.is_none() {
+            let slot: std::sync::Arc<std::sync::Mutex<Option<crate::loaders::Support>>> = Default::default();
+            let s2 = slot.clone();
+            app.run(async move {
+                *s2.lock().unwrap() = Some(crate::loaders::support().await);
+                Box::new(|_: &mut App| {}) as Apply
+            });
+            self.support_slot = Some(slot);
+        }
+        if let Some(s) = self.support_slot.as_ref().and_then(|s| s.lock().unwrap().take()) {
+            self.support = s;
+        }
+        if self.vex && !self.vex_runs(&self.loader, &self.mc) {
+            self.loader = "fabric".into();
+        }
+        if let Some(allowed) = &self.allowed {
+            if !allowed.contains(&self.loader) {
+                self.loader = allowed.first().cloned().unwrap_or_else(|| "fabric".into());
+            }
+        }
         let list = self.list();
-        if !list.contains(&self.mc) {
-            self.mc = list.first().cloned().unwrap_or_default();
+        // Keep the picked pair valid: the newest version that works with the loader.
+        if self.all.is_some() && (!list.contains(&self.mc) || self.version_off(&self.mc).is_some()) {
+            self.mc = list.iter().find(|v| self.version_off(v).is_none()).or(list.first()).cloned().unwrap_or_default();
         }
         dialogs::title(ui, &match &self.title {
             Some(t) => format!("New instance for {t}"),
@@ -565,22 +641,25 @@ impl Modal for NewInstance {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             widgets::check(ui, &mut self.vex, "Install VexClient");
-            ui.label(egui::RichText::new(format!("VexClient runs on Fabric for {}.", crate::config::VEX_VERSIONS.join(", "))).font(font(12.0, W::Regular)).color(MUTED));
+            ui.label(egui::RichText::new(format!("VexClient runs on {} with Fabric, Quilt, NeoForge and Forge.", crate::config::vex_range())).font(font(12.0, W::Regular)).color(MUTED));
         });
-        if self.vex || self.fabric_only {
-            self.loader = "fabric".into();
-        }
         ui.columns(2, |c| {
             c[0].spacing_mut().item_spacing.y = 6.0;
             c[1].spacing_mut().item_spacing.y = 6.0;
             dialogs::field_label(&mut c[0], "Minecraft version");
-            let opts: Vec<(String, String)> = if self.all.is_none() { vec![(String::new(), "Loading…".into())] } else if list.is_empty() { vec![(String::new(), "No matching version".into())] } else { list.iter().map(|v| (v.clone(), v.clone())).collect() };
+            let opts: Vec<(String, String, Option<String>)> = if self.all.is_none() {
+                vec![(String::new(), "Loading…".into(), None)]
+            } else if list.is_empty() {
+                vec![(String::new(), "No matching version".into(), None)]
+            } else {
+                list.iter().map(|v| (v.clone(), v.clone(), self.version_off(v))).collect()
+            };
             let w = c[0].available_width();
-            widgets::dropdown(&mut c[0], "ni-mc", &mut self.mc, &opts, w);
+            widgets::dropdown_with(&mut c[0], "ni-mc", &mut self.mc, &opts, w);
             dialogs::field_label(&mut c[1], "Loader");
             let w = c[1].available_width();
-            let locked = self.vex || self.fabric_only;
-            c[1].add_enabled_ui(!locked, |ui| widgets::dropdown(ui, "ni-loader", &mut self.loader, &[("fabric".into(), "Fabric".into()), ("vanilla".into(), "Vanilla".into())], w));
+            let loaders: Vec<(String, String, Option<String>)> = crate::loaders::ALL.iter().map(|(k, n)| (k.to_string(), n.to_string(), self.loader_off(k))).collect();
+            widgets::dropdown_with(&mut c[1], "ni-loader", &mut self.loader, &loaders, w);
         });
         match foot(ui, &[("Cancel", Kind::Normal, true), ("Create", Kind::Primary, true)]) {
             Some(0) => {
@@ -592,6 +671,10 @@ impl Modal for NewInstance {
             Some(_) => {
                 if self.mc.is_empty() {
                     app.toast("Pick a Minecraft version", true);
+                    return true;
+                }
+                if let Some(why) = self.loader_off(&self.loader).or_else(|| self.version_off(&self.mc)) {
+                    app.toast(why, true);
                     return true;
                 }
                 let name = if self.name.trim().is_empty() { format!("{} {}", if self.vex { "VexClient" } else { "Minecraft" }, self.mc) } else { self.name.trim().to_string() };
