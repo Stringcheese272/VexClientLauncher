@@ -68,6 +68,66 @@ fn write(p: &Path, text: &str) {
     }
 }
 
+const FILES: [&str; 2] = ["options.txt", "vex.json"];
+
+/// When each instance's settings files last matched the shared ones (by modified time), so changes
+/// the launcher never saw saved can be found: a game that closed while the launcher was closed, or a
+/// PC that restarted with the game open.
+fn stamps_path() -> PathBuf {
+    dir().join("synced.json")
+}
+
+fn stamps() -> std::collections::HashMap<String, Vec<String>> {
+    std::fs::read(stamps_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn mtime(p: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+fn file_stamps(inst: &Instance) -> Vec<String> {
+    let game = inst.game_dir();
+    FILES
+        .iter()
+        .map(|f| mtime(&game.join(f)).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos().to_string()).unwrap_or_default())
+        .collect()
+}
+
+fn stamp(inst: &Instance) {
+    let mut all = stamps();
+    all.insert(inst.id.clone(), file_stamps(inst));
+    if let Ok(text) = serde_json::to_vec(&all) {
+        write(&stamps_path(), &String::from_utf8_lossy(&text));
+    }
+}
+
+/// Saves the settings of every instance changed since it was last synced, oldest change first, so
+/// the newest settings win. An instance never synced counts as changed when its file is newer than
+/// the shared one.
+fn rescue_unsaved() {
+    let shared = dir();
+    let all = stamps();
+    let mut changed: Vec<(std::time::SystemTime, Instance)> = instances::list()
+        .into_iter()
+        .filter_map(|i| {
+            let game = i.game_dir();
+            let newest = FILES.iter().filter_map(|f| mtime(&game.join(f))).max()?;
+            let unsaved = match all.get(&i.id) {
+                Some(s) => *s != file_stamps(&i),
+                None => FILES.iter().any(|f| match (mtime(&game.join(f)), mtime(&shared.join(f))) {
+                    (Some(a), Some(b)) => a > b,
+                    _ => false,
+                }),
+            };
+            unsaved.then_some((newest, i))
+        })
+        .collect();
+    changed.sort_by_key(|(t, _)| *t);
+    for (_, i) in changed {
+        save_from(&i);
+    }
+}
+
 /// Saves an instance's settings as the shared ones (after its game closed).
 pub fn save_from(inst: &Instance) {
     let game = inst.game_dir();
@@ -84,11 +144,13 @@ pub fn save_from(inst: &Instance) {
             let _ = std::fs::write(shared.join("vex.json"), vex);
         }
     }
+    stamp(inst);
 }
 
 /// Copies the shared settings into an instance (before its game starts).
 pub fn load_into(inst: &Instance) {
     seed();
+    rescue_unsaved();
     let game = inst.game_dir();
     let _ = std::fs::create_dir_all(&game);
     let shared = dir();
@@ -114,13 +176,14 @@ pub fn load_into(inst: &Instance) {
             let _ = std::fs::write(path, vex);
         }
     }
+    stamp(inst);
 }
 
 /// The first time, start from the instance whose settings were changed most recently, so nobody's
 /// keybinds are replaced by a fresh instance's defaults.
 fn seed() {
     let shared = dir();
-    for file in ["options.txt", "vex.json"] {
+    for file in FILES {
         if shared.join(file).exists() {
             continue;
         }
@@ -194,6 +257,17 @@ mod tests {
         load_into(&a);
         assert_eq!(opts(&a), "version:4440\nfov:0.9\nresourcePacks:[\"vanilla\",\"file/A.zip\"]\nkey_key.jump:key.keyboard.v\nkey_key.zoom:key.keyboard.z\n");
         assert_eq!(std::fs::read_to_string(a.game_dir().join("vex.json")).unwrap(), "{\"theme\":\"blue\"}");
+        // A changes a bind, but the launcher never sees it close (closed launcher, or a restart)...
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(a.game_dir().join("options.txt"), "version:4671\nfov:0.9\nresourcePacks:[\"vanilla\",\"file/A.zip\"]\nkey_key.jump:key.keyboard.x\nkey_key.zoom:key.keyboard.z\n").unwrap();
+        // ...so starting B or A again still keeps that change instead of the old shared one.
+        load_into(&b);
+        assert!(opts(&b).contains("key_key.jump:key.keyboard.x"), "{}", opts(&b));
+        load_into(&a);
+        assert!(opts(&a).contains("key_key.jump:key.keyboard.x"), "{}", opts(&a));
+        // Nothing changed since: B's next start doesn't bring back anything older.
+        load_into(&b);
+        assert!(opts(&b).contains("key_key.jump:key.keyboard.x"), "{}", opts(&b));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
