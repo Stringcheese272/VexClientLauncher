@@ -7,6 +7,31 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+async fn github_java_package(major: u32) -> Result<(String, String)> {
+    let release_api = format!(
+        "https://api.github.com/repos/adoptium/temurin{major}-binaries/releases/latest"
+    );
+    let release: Value = net::get_json(&release_api).await
+        .with_context(|| format!("finding Java {major} on GitHub"))?;
+    release["assets"]
+        .as_array()
+        .and_then(|assets| {
+            assets.iter().find_map(|asset| {
+                let name = asset["name"].as_str()?;
+                if name.starts_with(&format!("OpenJDK{major}U-jre_x64_windows_hotspot"))
+                    && name.ends_with(".zip")
+                {
+                    let link = asset["browser_download_url"].as_str()?.to_string();
+                    let checksum = asset["digest"].as_str()?.strip_prefix("sha256:")?.to_string();
+                    Some((link, checksum))
+                } else {
+                    None
+                }
+            })
+        })
+        .ok_or_else(|| anyhow!("Adoptium GitHub release has no checksummed Java {major} JRE for Windows x64"))
+}
+
 fn find_java(dir: &Path) -> Option<PathBuf> {
     let direct = dir.join("bin").join("java.exe");
     if direct.is_file() {
@@ -31,17 +56,32 @@ pub async fn ensure(major: u32) -> Result<PathBuf> {
     let api = format!(
         "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?os=windows&architecture=x64&image_type=jre&vendor=eclipse"
     );
-    let assets: Value = net::get_json(&api).await?;
-    let package = assets
-        .as_array()
-        .and_then(|a| a.iter().find(|x| x["binary"]["package"]["link"].as_str().map_or(false, |l| l.ends_with(".zip"))))
-        .map(|x| &x["binary"]["package"])
-        .ok_or_else(|| anyhow!("Adoptium has no Java {major} for Windows x64"))?;
-    let link = package["link"].as_str().unwrap_or_default();
-    let checksum = package["checksum"].as_str().unwrap_or_default().to_lowercase();
+    let mut link = String::new();
+    let mut checksum = String::new();
+    match net::get_json::<Value>(&api).await {
+        Ok(assets) => {
+            if let Some(package) = assets
+                .as_array()
+                .and_then(|a| a.iter().find(|x| x["binary"]["package"]["link"].as_str().map_or(false, |l| l.ends_with(".zip"))))
+                .map(|x| &x["binary"]["package"])
+            {
+                link = package["link"].as_str().unwrap_or_default().to_string();
+                checksum = package["checksum"].as_str().unwrap_or_default().to_lowercase();
+            }
+        }
+        Err(_) => {
+            net::progress(&format!("Adoptium unavailable, trying GitHub for Java {major}"), 0, 1);
+        }
+    }
+    if link.is_empty() {
+        let (fallback_link, fallback_checksum) = github_java_package(major).await
+            .with_context(|| format!("could not find a Java {major} download"))?;
+        link = fallback_link;
+        checksum = fallback_checksum;
+    }
 
     let label = format!("Downloading Java {major}");
-    let mut resp = client().get(link).send().await.context("downloading Java")?;
+    let mut resp = client().get(&link).send().await.context("downloading Java")?;
     if !resp.status().is_success() {
         bail!("Java download returned {}", resp.status());
     }
