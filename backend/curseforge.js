@@ -104,7 +104,7 @@ async function search(req, res, url) {
 
   try {
     const payload = await curseforgeJson(`${API}?${params}`, key);
-    const route = kind === "mod" ? "mc-mods" : "mc-modpacks";
+    const route = kind === "mod" ? "mc-mods" : "modpacks";
     const hits = Array.isArray(payload.data) ? payload.data.map(project => {
       const slug = typeof project.slug === "string" ? project.slug : "";
       const author = Array.isArray(project.authors) && project.authors[0] &&

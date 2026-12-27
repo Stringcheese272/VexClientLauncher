@@ -179,6 +179,26 @@ pub async fn install_curseforge_modpack(project: &str, title: &str) -> Result<In
     result
 }
 
+fn curseforge_loader(id: &str, mc: &str) -> Result<(&'static str, String)> {
+    let (loader, version) = id
+        .split_once('-')
+        .filter(|(_, version)| !version.is_empty())
+        .ok_or_else(|| anyhow!("The CurseForge modpack uses an unsupported mod loader"))?;
+    let loader = match loader {
+        "fabric" => "fabric",
+        "quilt" => "quilt",
+        "forge" => "forge",
+        "neoforge" => "neoforge",
+        _ => bail!("The CurseForge modpack uses an unsupported mod loader"),
+    };
+    let version = if loader == "forge" && !version.starts_with(&format!("{mc}-")) {
+        format!("{mc}-{version}")
+    } else {
+        version.to_string()
+    };
+    Ok((loader, version))
+}
+
 async fn unpack_curseforge(archive_path: &Path, title: &str) -> Result<Instance> {
     const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
     const MAX_FILES: usize = 500;
@@ -206,16 +226,13 @@ async fn unpack_curseforge(archive_path: &Path, title: &str) -> Result<Instance>
         .or_else(|| loaders.first())
         .ok_or_else(|| anyhow!("The CurseForge modpack doesn't specify a mod loader"))?;
     let id = loader_entry["id"].as_str().ok_or_else(|| anyhow!("The CurseForge modpack has an invalid mod loader"))?;
-    let (loader, loader_version) = id
-        .split_once('-')
-        .filter(|(loader, version)| matches!(*loader, "fabric" | "quilt" | "forge" | "neoforge") && !version.is_empty())
-        .ok_or_else(|| anyhow!("The CurseForge modpack uses an unsupported mod loader"))?;
+    let (loader, loader_version) = curseforge_loader(id, mc)?;
     let pack_name = if title.trim().is_empty() {
         manifest["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("CurseForge Modpack")
     } else {
         title.trim()
     };
-    let mut inst = instances::create(pack_name, mc, loader, loader_version, false)?;
+    let mut inst = instances::create(pack_name, mc, loader, &loader_version, false)?;
     inst.modpack = pack_name.to_string();
     inst.save()?;
     let root = inst.game_dir();
@@ -283,6 +300,22 @@ async fn unpack_curseforge(archive_path: &Path, title: &str) -> Result<Instance>
         return Err(error);
     }
     Ok(inst)
+}
+
+#[cfg(test)]
+mod curseforge_pack_tests {
+    use super::curseforge_loader;
+
+    #[test]
+    fn forge_manifest_version_is_qualified_with_minecraft_version() {
+        assert_eq!(curseforge_loader("forge-47.2.0", "1.20.1").unwrap(), ("forge", "1.20.1-47.2.0".into()));
+        assert_eq!(curseforge_loader("forge-1.20.1-47.2.0", "1.20.1").unwrap(), ("forge", "1.20.1-47.2.0".into()));
+    }
+
+    #[test]
+    fn non_forge_loader_version_is_unchanged() {
+        assert_eq!(curseforge_loader("fabric-0.16.9", "1.20.1").unwrap(), ("fabric", "0.16.9".into()));
+    }
 }
 
 /// The loader a .mrpack's dependencies name, as (loader, version in the launcher's format).

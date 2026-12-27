@@ -9,6 +9,7 @@ use crate::instances::Instance;
 use crate::theme::*;
 use crate::widgets::{self, hover_t, Kind, Size};
 use egui::{Align2, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
+use futures::StreamExt;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -94,6 +95,18 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
 
+fn installed_key(provider: &str, instance: &str, project: &str) -> String {
+    format!("{provider}:{instance}/{project}")
+}
+
+fn curseforge_filename_key(filename: &str) -> String {
+    filename.strip_suffix(".disabled").unwrap_or(filename).to_ascii_lowercase()
+}
+
+fn has_curseforge_file(installed: &HashSet<String>, candidate: &str) -> bool {
+    !candidate.is_empty() && installed.contains(&curseforge_filename_key(candidate))
+}
+
 impl App {
     fn target_inst(&self) -> Option<Instance> {
         self.browse.target.as_deref().and_then(|t| self.instance(t)).cloned()
@@ -114,7 +127,7 @@ impl App {
         if !matches!(kind.as_str(), "mod" | "resourcepack" | "shader") {
             return;
         }
-        let key = format!("{}|{kind}", inst.id);
+        let key = format!("modrinth|{}|{kind}", inst.id);
         if self.browse.installed_for.0 == key && self.now() - self.browse.installed_for.1 < 15.0 {
             return;
         }
@@ -123,7 +136,76 @@ impl App {
             let metas = crate::modmeta::lookup(&inst, &kind).await;
             Box::new(move |a: &mut App| {
                 for m in metas.values().filter(|m| !m.project_id.is_empty()) {
-                    a.browse.installed.insert(format!("{}/{}", inst.id, m.project_id));
+                    a.browse.installed.insert(installed_key("modrinth", &inst.id, &m.project_id));
+                }
+            }) as Apply
+        });
+    }
+
+    /// Matches CurseForge projects against the filenames already in the selected instance.
+    fn refresh_curseforge_installed(&mut self) {
+        if self.browse.kind != "mod" || self.browse.searching || self.browse.hits.is_empty() {
+            return;
+        }
+        let Some(inst) = self.browse.target.as_ref().and_then(|id| self.instance(id)).cloned() else { return };
+        let projects: Vec<String> = self.browse.hits.iter().map(|hit| s(hit, "project_id").to_string()).filter(|id| !id.is_empty()).collect();
+        let key = format!("curseforge|{}|mod|{}", inst.id, projects.join(","));
+        if self.browse.installed_for.0 == key && self.now() - self.browse.installed_for.1 < 15.0 {
+            return;
+        }
+        self.browse.installed_for = (key.clone(), self.now());
+        let folder = crate::instances::content_dir(&inst, "mod");
+        self.run(async move {
+            let local_files = std::fs::read_dir(&folder)
+                .map_err(|error| format!("couldn't read the instance's mods folder: {error}"))
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter(|entry| entry.path().is_file())
+                        .map(|entry| curseforge_filename_key(&entry.file_name().to_string_lossy()))
+                        .collect::<HashSet<_>>()
+                });
+            let (local_files, mut errors) = match local_files {
+                Ok(files) => (files, Vec::new()),
+                Err(error) => (HashSet::new(), vec![error]),
+            };
+            let checks = futures::stream::iter(projects.into_iter().map(|project| {
+                let inst = inst.clone();
+                let local_files = local_files.clone();
+                async move {
+                    let result = crate::curseforge::files(&project, "mod", &inst.mc_version, &inst.loader)
+                        .await
+                        .map(|files| {
+                            files.iter().any(|file| {
+                                file["fileName"].as_str().is_some_and(|name| has_curseforge_file(&local_files, name))
+                            })
+                        })
+                        .map_err(|error| format!("{project}: {error:#}"));
+                    (project, result)
+                }
+            }))
+            .buffer_unordered(6)
+            .collect::<Vec<_>>()
+            .await;
+            let mut installed = Vec::new();
+            for (project, result) in checks {
+                match result {
+                    Ok(true) => installed.push(installed_key("curseforge", &inst.id, &project)),
+                    Ok(false) => {}
+                    Err(error) => errors.push(error),
+                }
+            }
+            Box::new(move |a: &mut App| {
+                if a.browse.provider != "curseforge"
+                    || a.browse.kind != "mod"
+                    || a.browse.target.as_deref() != Some(&inst.id)
+                    || a.browse.installed_for.0 != key
+                {
+                    return;
+                }
+                a.browse.installed.extend(installed);
+                if let Some(error) = errors.first() {
+                    a.toast(format!("Couldn't check CurseForge installs: {error}"), true);
                 }
             }) as Apply
         });
@@ -147,7 +229,11 @@ impl App {
             }
         }
         self.browse.searching = true;
-        let loader = if kind == "mod" { t.as_ref().map(|t| t.loader.clone()).unwrap_or_else(|| "fabric".into()) } else { String::new() };
+        let loader = if kind == "mod" {
+            t.as_ref().map(|t| t.loader.clone()).unwrap_or_else(|| if provider == "curseforge" { String::new() } else { "fabric".into() })
+        } else {
+            String::new()
+        };
         let mc = t.map(|t| t.mc_version).unwrap_or_default();
         let (q, cats, offset, sort) = (self.browse.q.clone(), self.browse.cats.iter().cloned().collect::<Vec<_>>(), self.browse.offset, self.browse.sort.clone());
         self.run(async move {
@@ -186,8 +272,10 @@ impl App {
     }
 
     pub fn browse_page(&mut self, ui: &mut Ui) {
-        if self.browse.provider == "modrinth" {
-            self.refresh_installed();
+        match self.browse.provider.as_str() {
+            "modrinth" => self.refresh_installed(),
+            "curseforge" => self.refresh_curseforge_installed(),
+            _ => {}
         }
         if self.browse.seen_open != self.page_changed {
             self.browse.seen_open = self.page_changed;
@@ -430,7 +518,8 @@ impl App {
         let icon_url = s(h, "icon_url").to_string();
         let gal = s(h, "featured_gallery").to_string();
         let icon_tex = if icon_url.is_empty() { self.img.get(&self.br, "asset:logo.png") } else { self.img.get(&self.br, &icon_url) };
-        let installed = self.browse.target.as_ref().map(|t| self.browse.installed.contains(&format!("{t}/{pid}"))).unwrap_or(false);
+        let provider = if curseforge { "curseforge" } else { "modrinth" };
+        let installed = self.browse.target.as_ref().map(|t| self.browse.installed.contains(&installed_key(provider, t, &pid))).unwrap_or(false);
         let busy = self.browse.installing.contains(&pid);
         let label = if busy { "Installing…" } else if installed { "Installed" } else if self.browse.kind == "modpack" { "Create instance" } else { "Install" };
         let bg = p.layout_no_wrap(label.to_string(), font(12.0, W::Semi), FG);
@@ -498,7 +587,11 @@ impl App {
             }
         } else if resp.clicked() {
             if curseforge {
-                self.open_curseforge_hit(h);
+                if self.browse.kind == "modpack" {
+                    self.install_hit(h.clone());
+                } else {
+                    self.open_curseforge_hit(h);
+                }
             } else {
                 let _ = open::that_detached(format!("https://modrinth.com/{}/{}", s(h, "project_type"), s(h, "slug")));
             }
@@ -617,11 +710,13 @@ impl App {
         let Some(inst) = self.instance(id).cloned() else { return };
         let pid = s(&h, "project_id").to_string();
         let title = s(&h, "title").to_string();
+        let provider = if s(&h, "provider") == "curseforge" { "curseforge" } else { "modrinth" };
         if kind == "mod" && self.is_running(id) {
             self.toast(format!("Close {} first: mods can't be added while Minecraft is running.", inst.name), true);
             return;
         }
         self.browse.installing.insert(pid.clone());
+        let provider = provider.to_string();
         self.run(async move {
             let curseforge = s(&h, "provider") == "curseforge";
             let r = match if curseforge {
@@ -639,7 +734,7 @@ impl App {
                 a.browse.installing.remove(&pid);
                 match r {
                     Ok(_) => {
-                        a.browse.installed.insert(format!("{}/{pid}", inst.id));
+                        a.browse.installed.insert(installed_key(&provider, &inst.id, &pid));
                         a.note(format!("Installed {title} into {}", inst.name), false);
                         a.toast(format!("Installed {title}"), false);
                         a.inst.reload_soon();
@@ -976,6 +1071,9 @@ impl InstallInto {
         InstallInto { hit, kind, q: String::new(), show_good: true, show_other: false }
     }
     fn fits(&self, i: &Instance) -> bool {
+        if s(&self.hit, "provider") == "curseforge" {
+            return self.kind != "mod" || matches!(i.loader.as_str(), "fabric" | "quilt" | "forge" | "neoforge");
+        }
         let has = |k: &str, v: &str| self.hit[k].as_array().map(|a| a.iter().any(|x| x.as_str() == Some(v))).unwrap_or(false);
         has("versions", &i.mc_version) && (self.kind != "mod" || crate::loaders::modrinth_loaders(&i.loader).iter().any(|l| has("categories", l)))
     }
@@ -1006,6 +1104,7 @@ impl Modal for InstallInto {
             });
         });
         let mut create = false;
+        let provider = if s(&self.hit, "provider") == "curseforge" { "curseforge" } else { "modrinth" };
         ui.horizontal(|ui| {
             let w = ui.available_width() - 110.0;
             widgets::search(ui, &mut self.q, &format!("Search {} instances", app.instances.len()), w, 36.0);
@@ -1016,18 +1115,24 @@ impl Modal for InstallInto {
         let q = self.q.trim().to_lowercase();
         let list: Vec<Instance> = app.instances.iter().filter(|i| q.is_empty() || i.name.to_lowercase().contains(&q) || i.mc_version.contains(&q)).cloned().collect();
         let (good, other): (Vec<Instance>, Vec<Instance>) = list.into_iter().partition(|i| self.fits(i));
+        let good_title = if provider == "curseforge" { "Modded instances" } else { "Compatible instances" };
         let mut clicked = None;
         egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            if group_head(ui, &format!("Compatible instances ({})", good.len()), self.show_good) {
+            if group_head(ui, &format!("{good_title} ({})", good.len()), self.show_good) {
                 self.show_good = !self.show_good;
             }
             if self.show_good {
                 if good.is_empty() {
-                    ui.label(egui::RichText::new("None of your instances can run this. Press Create to make one.").font(font(13.0, W::Regular)).color(MUTED));
+                    let message = if provider == "curseforge" {
+                        "None of your modded instances can run mods. Press Create to make one."
+                    } else {
+                        "None of your instances can run this. Press Create to make one."
+                    };
+                    ui.label(egui::RichText::new(message).font(font(13.0, W::Regular)).color(MUTED));
                 }
                 for i in &good {
-                    let state = if app.browse.installed.contains(&format!("{}/{pid}", i.id)) {
+                    let state = if app.browse.installed.contains(&installed_key(provider, &i.id, &pid)) {
                         "Installed"
                     } else if app.browse.installing.contains(&pid) {
                         "Installing…"
@@ -1085,6 +1190,20 @@ impl Modal for InstallInto {
             return false;
         }
         keep
+    }
+}
+
+#[cfg(test)]
+mod curseforge_installed_tests {
+    use super::{curseforge_filename_key, has_curseforge_file};
+    use std::collections::HashSet;
+
+    #[test]
+    fn installed_curseforge_file_matches_case_and_disabled_extension() {
+        let local = HashSet::from([curseforge_filename_key("Example-Mod-1.0.jar.disabled")]);
+        assert!(has_curseforge_file(&local, "example-mod-1.0.jar"));
+        assert!(!has_curseforge_file(&local, "another-mod.jar"));
+        assert!(!has_curseforge_file(&local, ""));
     }
 }
 
