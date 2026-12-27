@@ -107,6 +107,10 @@ fn has_curseforge_file(installed: &HashSet<String>, candidate: &str) -> bool {
     !candidate.is_empty() && installed.contains(&curseforge_filename_key(candidate))
 }
 
+fn is_curseforge_project_id(project: &str) -> bool {
+    !project.is_empty() && project.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 impl App {
     fn target_inst(&self) -> Option<Instance> {
         self.browse.target.as_deref().and_then(|t| self.instance(t)).cloned()
@@ -144,16 +148,26 @@ impl App {
 
     /// Matches CurseForge projects against the filenames already in the selected instance.
     fn refresh_curseforge_installed(&mut self) {
-        if self.browse.kind != "mod" || self.browse.searching || self.browse.hits.is_empty() {
+        if self.browse.kind != "mod" || self.browse.need || self.browse.searching || self.browse.hits.is_empty() {
             return;
         }
         let Some(inst) = self.browse.target.as_ref().and_then(|id| self.instance(id)).cloned() else { return };
-        let projects: Vec<String> = self.browse.hits.iter().map(|hit| s(hit, "project_id").to_string()).filter(|id| !id.is_empty()).collect();
+        let projects: Vec<String> = self
+            .browse
+            .hits
+            .iter()
+            .map(|hit| s(hit, "project_id").to_string())
+            .filter(|id| is_curseforge_project_id(id))
+            .collect();
+        if projects.is_empty() {
+            return;
+        }
         let key = format!("curseforge|{}|mod|{}", inst.id, projects.join(","));
         if self.browse.installed_for.0 == key && self.now() - self.browse.installed_for.1 < 15.0 {
             return;
         }
         self.browse.installed_for = (key.clone(), self.now());
+        let seq = self.browse.seq;
         let folder = crate::instances::content_dir(&inst, "mod");
         self.run(async move {
             let local_files = std::fs::read_dir(&folder)
@@ -199,6 +213,8 @@ impl App {
                 if a.browse.provider != "curseforge"
                     || a.browse.kind != "mod"
                     || a.browse.target.as_deref() != Some(&inst.id)
+                    || a.browse.seq != seq
+                    || a.browse.need
                     || a.browse.installed_for.0 != key
                 {
                     return;
@@ -1195,7 +1211,7 @@ impl Modal for InstallInto {
 
 #[cfg(test)]
 mod curseforge_installed_tests {
-    use super::{curseforge_filename_key, has_curseforge_file};
+    use super::{curseforge_filename_key, has_curseforge_file, is_curseforge_project_id};
     use std::collections::HashSet;
 
     #[test]
@@ -1204,6 +1220,13 @@ mod curseforge_installed_tests {
         assert!(has_curseforge_file(&local, "example-mod-1.0.jar"));
         assert!(!has_curseforge_file(&local, "another-mod.jar"));
         assert!(!has_curseforge_file(&local, ""));
+    }
+
+    #[test]
+    fn rejects_modrinth_project_ids_for_curseforge_lookup() {
+        assert!(is_curseforge_project_id("123456"));
+        assert!(!is_curseforge_project_id("P7dR8mSH"));
+        assert!(!is_curseforge_project_id(""));
     }
 }
 
