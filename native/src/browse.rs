@@ -258,19 +258,21 @@ impl App {
                     }
                 }
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if let Some(provider) = provider_seg(ui, &self.browse.provider) {
+                self.browse.provider = provider;
+                self.browse.cats.clear();
+                if self.browse.provider == "curseforge" && !matches!(self.browse.kind.as_str(), "mod" | "modpack") {
+                    self.browse.kind = "mod".into();
+                }
+                self.new_search();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let r = widgets::search(ui, &mut self.browse.q, "Search for content", 300.0, 44.0);
                 if r.changed() {
                     self.browse.q_changed = Some(self.now());
-                }
-                if let Some(provider) = provider_seg(ui, &self.browse.provider) {
-                    self.browse.provider = provider;
-                    self.browse.cats.clear();
-                    if self.browse.provider == "curseforge" && !matches!(self.browse.kind.as_str(), "mod" | "modpack") {
-                        self.browse.kind = "mod".into();
-                    }
-                    self.new_search();
                 }
             });
         });

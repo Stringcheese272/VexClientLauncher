@@ -133,7 +133,13 @@ impl App {
                         a.ward.data = Some(d);
                         a.ward.data_acc = acc.id;
                     }
-                    Err(e) => a.ward.error = format!("{e:#}"),
+                    Err(e) => {
+                        a.ward.error = if e.to_string() == "Unknown method" {
+                            "The Wardrobe shop isn't configured on the VexClient server yet. Cosmetics are unavailable right now.".into()
+                        } else {
+                            format!("{e:#}")
+                        };
+                    }
                 }
             }) as Apply
         });
