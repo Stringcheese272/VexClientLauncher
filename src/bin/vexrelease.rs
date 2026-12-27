@@ -1,7 +1,7 @@
 //! Release tool (never shipped): makes the signing key and signs launcher builds for the updater.
 //!
 //!   vexrelease keygen                      -> release-key/private.key (keep secret) + release-key/public.key
-//!   vexrelease sign <exe> <version> <url> [notes]  -> prints latest.json
+//!   vexrelease sign <exe> <version> <url> [notes | @notes.md]  -> prints latest.json
 
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
@@ -45,7 +45,12 @@ fn main() {
                 "url": args[3],
                 "sha256": hex(&Sha256::digest(&bytes)),
                 "signature": hex(&key.sign(&bytes).to_bytes()),
-                "notes": args.get(4).cloned().unwrap_or_default(),
+                // patch notes: text, or @file to read them from a file (one change per line, "- " bullets)
+                "notes": match args.get(4) {
+                    Some(n) if n.starts_with('@') => std::fs::read_to_string(&n[1..]).expect("notes file").trim().to_string(),
+                    Some(n) => n.clone(),
+                    None => String::new(),
+                },
             });
             println!("{}", serde_json::to_string_pretty(&json).unwrap());
         }

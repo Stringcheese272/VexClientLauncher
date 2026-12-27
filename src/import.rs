@@ -1,7 +1,7 @@
 //! Importing instances and modpacks from other launchers.
 //!
 //! Finds instances made by the Modrinth App, CurseForge, Prism Launcher, OneClient / OneLauncher,
-//! ATLauncher and the vanilla Minecraft Launcher, and copies one into a new instance here. Other
+//! ATLauncher, Lunar Client and the vanilla Minecraft Launcher, and copies one into a new instance here. Other
 //! launchers' files are only read, never changed (their databases are read from a copy).
 //! Also imports Modrinth modpack files (.mrpack).
 
@@ -32,6 +32,9 @@ pub struct Found {
     pub last_played: u64,
     #[serde(skip)]
     pub dir: PathBuf,
+    /// Lunar Client: its Fabric mods live apart from the game folder.
+    #[serde(skip)]
+    pub mods_dir: Option<PathBuf>,
 }
 
 fn roaming() -> PathBuf {
@@ -57,11 +60,10 @@ fn count(dir: &Path, ext: Option<&str>) -> usize {
 fn found(source: &str, name: &str, dir: PathBuf, mc: &str, loader: &str, loader_version: &str, last_played: u64) -> Found {
     let loader = loader.to_lowercase();
     let (supported, reason) = match loader.as_str() {
-        "fabric" | "vanilla" if !mc.is_empty() => (true, String::new()),
-        "fabric" | "vanilla" => (false, "Its Minecraft version isn't known".to_string()),
-        "legacyfabric" | "legacy fabric" => (false, "Legacy Fabric isn't supported".to_string()),
+        "fabric" | "vanilla" | "quilt" | "forge" | "neoforge" | "legacyfabric" if !mc.is_empty() => (true, String::new()),
+        "fabric" | "vanilla" | "quilt" | "forge" | "neoforge" | "legacyfabric" => (false, "Its Minecraft version isn't known".to_string()),
         "" => (false, "Its mod loader isn't known".to_string()),
-        other => (false, format!("{} isn't supported; only Fabric and vanilla are", nice_loader(other))),
+        other => (false, format!("{} isn't supported", nice_loader(other))),
     };
     let saves = if dir.join("saves").is_dir() { dir.join("saves") } else { dir.join("worlds") };
     Found {
@@ -77,6 +79,7 @@ fn found(source: &str, name: &str, dir: PathBuf, mc: &str, loader: &str, loader_
         reason,
         last_played,
         dir,
+    mods_dir: None,
     }
 }
 
@@ -270,6 +273,39 @@ fn vanilla(out: &mut Vec<Found>) {
     }
 }
 
+/// Lunar Client: one instance per Fabric version it has mods for (profiles/<group>/mods/fabric-<mc>/).
+/// Worlds, packs and options come from Lunar's game folder (set in its launcher, usually .minecraft).
+fn lunar(out: &mut Vec<Found>) {
+    let root = home().join(".lunarclient");
+    let game = std::fs::read_to_string(root.join("settings").join("launcher.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|j| j["gameDirectory"].as_str().map(PathBuf::from))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| roaming().join(".minecraft"));
+    let Ok(groups) = std::fs::read_dir(root.join("profiles")) else { return };
+    for g in groups.flatten() {
+        let Ok(packs) = std::fs::read_dir(g.path().join("mods")) else { continue };
+        for p in packs.flatten() {
+            let name = p.file_name().to_string_lossy().into_owned();
+            let Some(mc) = name.strip_prefix("fabric-") else { continue };
+            let mods = count(&p.path(), Some("jar"));
+            if mods == 0 {
+                continue;
+            }
+            let played = std::fs::metadata(g.path().join("logs")).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+            let mut f = found("Lunar Client", &format!("Lunar {mc}"), game.clone(), mc, "fabric", "", played);
+            f.key = format!("Lunar Client|{}", p.path().display());
+            f.mods = mods;
+            f.mods_dir = Some(p.path());
+            out.push(f);
+        }
+    }
+}
+
+/// What a Lunar import takes from the shared game folder (the rest belongs to other launchers).
+const LUNAR_KEEP: &[&str] = &["saves", "resourcepacks", "shaderpacks", "config", "options.txt", "servers.dat"];
+
 /// "2026-12-13T19:04:17.385Z" -> unix seconds (UTC, good enough for sorting).
 fn parse_iso(s: &str) -> Option<u64> {
     let d = s.get(0..10)?;
@@ -297,6 +333,7 @@ pub fn scan() -> Vec<Found> {
     prism(&mut out);
     let _ = oneclient(&mut out);
     atlauncher(&mut out);
+    lunar(&mut out);
     vanilla(&mut out);
     out.sort_by(|a, b| b.supported.cmp(&a.supported).then(b.last_played.cmp(&a.last_played)).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     out
@@ -358,14 +395,28 @@ pub async fn import(key: &str, name: &str, worlds: bool) -> Result<Instance> {
         bail!("{}", f.reason);
     }
     let name = if name.trim().is_empty() { f.name.clone() } else { name.trim().to_string() };
-    let mut inst = instances::create(&name, &f.mc_version, &f.loader, if f.loader == "fabric" { &f.loader_version } else { "" }, false)?;
+    // Loader versions are kept in each loader's own format; Forge's is "<mc>-<forge>".
+    let lv = match f.loader.as_str() {
+        "forge" if !f.loader_version.is_empty() && !f.loader_version.starts_with(&format!("{}-", f.mc_version)) => format!("{}-{}", f.mc_version, f.loader_version),
+        _ => f.loader_version.clone(),
+    };
+    let mut inst = instances::create(&name, &f.mc_version, &f.loader, &lv, false)?;
     inst.modpack = format!("Imported from {}", f.source);
     inst.save()?;
 
     let src = f.dir.clone();
+    let mods_dir = f.mods_dir.clone();
     let dst = inst.game_dir();
     let copy = tokio::task::spawn_blocking(move || -> Result<()> {
-        let files = plan(&src, worlds);
+        let mut files = plan(&src, worlds);
+        if let Some(md) = &mods_dir {
+            files.retain(|(from, _)| from.components().next().map(|c| LUNAR_KEEP.iter().any(|k| c.as_os_str().eq_ignore_ascii_case(k))).unwrap_or(false));
+            for e in std::fs::read_dir(md).into_iter().flatten().flatten() {
+                if e.path().extension().map(|x| x.eq_ignore_ascii_case("jar")).unwrap_or(false) {
+                    files.push((e.path(), PathBuf::from("mods").join(e.file_name())));
+                }
+            }
+        }
         let total = files.len();
         net::progress("Importing instance", 0, total);
         for (i, (from, to)) in files.iter().enumerate() {

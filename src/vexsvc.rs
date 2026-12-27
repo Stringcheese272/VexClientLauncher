@@ -11,7 +11,38 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
-const SERVER: &str = "wss://service.vexclient.dev";
+/// The VexClient backend answers on all of these names; they're tried in order (starting with the
+/// last one that worked) so one name being unreachable doesn't take the online features down.
+pub const HOSTS: [&str; 5] = ["service.vexclient.dev", "backend.vexclient.dev", "backendsvr.vexclient.dev", "vexsvr.cheesework.dev", "vexbackend.cheesework.dev"];
+static PREFERRED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The hosts in the order to try them: the last one that worked first.
+pub fn hosts() -> Vec<&'static str> {
+    let p = PREFERRED.load(std::sync::atomic::Ordering::Relaxed) % HOSTS.len();
+    (0..HOSTS.len()).map(|i| HOSTS[(p + i) % HOSTS.len()]).collect()
+}
+
+/// Remembers which host answered, so the next connection starts there.
+pub fn worked(host: &str) {
+    if let Some(i) = HOSTS.iter().position(|h| *h == host) {
+        PREFERRED.store(i, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+async fn open() -> Result<Ws> {
+    let mut last = String::new();
+    for host in hosts() {
+        match tokio::time::timeout(Duration::from_secs(8), tokio_tungstenite::connect_async(format!("wss://{host}"))).await {
+            Ok(Ok((ws, _))) => {
+                worked(host);
+                return Ok(ws);
+            }
+            Ok(Err(e)) => last = e.to_string(),
+            Err(_) => last = "timed out".into(),
+        }
+    }
+    bail!("Couldn't reach the VexClient server: {last}")
+}
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -87,10 +118,7 @@ pub async fn connect(acc: &Account) -> Result<Session> {
     if acc.is_offline() || acc.access_token.is_empty() {
         bail!("The Wardrobe needs a Microsoft account. Offline accounts can't use VexClient's online features.");
     }
-    let (ws, _) = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(SERVER))
-        .await
-        .map_err(|_| anyhow!("Couldn't reach the VexClient server"))?
-        .map_err(|e| anyhow!("Couldn't reach the VexClient server: {e}"))?;
+    let ws = open().await?;
     let mut s = Session { ws, next: 0 };
     let server_id = s.call("auth_challenge", json!(acc.name)).await?;
     let server_id = server_id.as_str().ok_or_else(|| anyhow!("bad challenge"))?;
@@ -118,4 +146,20 @@ pub async fn request(acc: &Account, method: &str, data: Value) -> Result<Value> 
     let out = s.call(method, data).await;
     s.close().await;
     out
+}
+
+#[cfg(test)]
+mod host_tests {
+    /// Network test: connects through the first backend name that answers from here.
+    #[test]
+    #[ignore]
+    fn falls_back_to_a_working_host() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let t = std::time::Instant::now();
+            let r = super::open().await;
+            println!("connected={} via {} after {:.1}s", r.is_ok(), super::hosts()[0], t.elapsed().as_secs_f32());
+            assert!(r.is_ok(), "{:?}", r.err());
+        });
+    }
 }

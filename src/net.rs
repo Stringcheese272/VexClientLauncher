@@ -6,7 +6,6 @@ use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
-use tauri::{AppHandle, Emitter};
 
 pub fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -100,18 +99,18 @@ async fn fetch(dl: &Dl) -> Result<()> {
     Ok(())
 }
 
-static APP: OnceLock<AppHandle> = OnceLock::new();
+type Sink = Box<dyn Fn(&str, &str, usize, usize) + Send + Sync>;
+static SINK: OnceLock<Sink> = OnceLock::new();
 
-/// Where progress goes: the window once the app is running, else the console (command-line launches).
-pub fn set_app(app: AppHandle) {
-    let _ = APP.set(app);
+/// Where progress goes: the window once the app is running (any UI), else the console.
+/// The sink gets (event, label, done, total); the event is "progress".
+pub fn set_sink(f: impl Fn(&str, &str, usize, usize) + Send + Sync + 'static) {
+    let _ = SINK.set(Box::new(f));
 }
 
 pub fn progress(label: &str, done: usize, total: usize) {
-    match APP.get() {
-        Some(app) => {
-            let _ = app.emit("progress", serde_json::json!({ "label": label, "done": done, "total": total }));
-        }
+    match SINK.get() {
+        Some(f) => f("progress", label, done, total),
         None => println!("[{done}/{total}] {label}"),
     }
 }

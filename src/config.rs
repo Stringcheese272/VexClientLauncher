@@ -4,7 +4,43 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The Minecraft versions VexClient is built for.
-pub const VEX_VERSIONS: [&str; 4] = ["1.21.11", "26.1", "26.2", "26.3"];
+pub const VEX_VERSIONS: [&str; 7] = ["1.21.9", "1.21.10", "1.21.11", "26.1", "26.2", "26.3", "26.4"];
+
+/// The versions as people read them: "1.21.9-26.4".
+pub fn vex_range() -> String {
+    format!("{}-{}", VEX_VERSIONS[0], VEX_VERSIONS[VEX_VERSIONS.len() - 1])
+}
+
+/// The loaders a VexClient build runs on. Quilt runs the Fabric jar; NeoForge and Forge have their own
+/// jars (vexclient-<v>+<mc>-neoforge.jar, ...-forge.jar). Quilt has no release for 26.4 yet.
+pub fn vex_loaders(build: &str) -> &'static [&'static str] {
+    match build {
+        "26.4" => &["fabric", "neoforge", "forge"],
+        _ => &["fabric", "quilt", "neoforge", "forge"],
+    }
+}
+
+/// The Minecraft version a build's own NeoForge and Forge jars are made for, when the build covers
+/// several: 26.1 is made against 26.1.2 and 26.4 against 26.4.1. NeoForge and Forge change too much
+/// between those patch releases: 26.4 has its own jar (see vex_jar_label); 26.1 and 26.1.1 have none.
+pub fn vex_forge_only(build: &str) -> Option<&'static str> {
+    match build {
+        "26.1" => Some("26.1.2"),
+        "26.4" => Some("26.4.1"),
+        _ => None,
+    }
+}
+
+/// The version in a VexClient jar's name (vexclient-<v>+<label><suffix>.jar): the build, except for
+/// NeoForge and Forge on 26.4, which have a jar of their own ("26.4.0").
+pub fn vex_jar_label(build: &str, mc: &str, loader: &str) -> String {
+    match vex_forge_only(build) {
+        Some(only) if build == "26.4" && matches!(loader, "neoforge" | "forge") && mc != only => {
+            if mc.matches('.').count() == 1 { format!("{mc}.0") } else { mc.to_string() }
+        }
+        _ => build.to_string(),
+    }
+}
 
 /// Azure app (client) ID used for Microsoft sign-in when config.json leaves it empty.
 /// Put your own here, or in config.json as "msa_client_id".
@@ -31,10 +67,15 @@ pub struct Config {
     pub width: u32,
     pub height: u32,
     pub fullscreen: bool,
+    /// The window size default became Minecraft's own 854 × 480 (it was 1280 × 720); false in older settings files.
+    #[serde(default)]
+    pub size_v2: bool,
     /// Java executable to use instead of the one the launcher downloads. Empty = automatic.
     pub java_path: String,
     pub jvm_args: String,
     pub close_on_launch: bool,
+    /// Every instance uses the same Minecraft options, keybinds and VexClient settings.
+    pub sync_settings: bool,
     pub selected_instance: String,
     pub selected_account: String,
 }
@@ -44,12 +85,14 @@ impl Default for Config {
         Self {
             msa_client_id: String::new(),
             memory_mb: 4096,
-            width: 1280,
-            height: 720,
+            width: 854,
+            height: 480,
             fullscreen: false,
+            size_v2: true,
             java_path: String::new(),
             jvm_args: String::new(),
             close_on_launch: false,
+            sync_settings: true,
             selected_instance: String::new(),
             selected_account: String::new(),
         }
@@ -59,7 +102,16 @@ impl Default for Config {
 impl Config {
     pub fn load() -> Config {
         let path = root().join("config.json");
-        let cfg: Config = read_json(&path).unwrap_or_default();
+        let mut cfg: Config = read_json(&path).unwrap_or_default();
+        if !cfg.size_v2 {
+            // still on the old default size: move to the new one (a size someone picked stays)
+            if cfg.width == 1280 && cfg.height == 720 {
+                cfg.width = 854;
+                cfg.height = 480;
+            }
+            cfg.size_v2 = true;
+            let _ = cfg.save();
+        }
         if !path.exists() {
             let _ = cfg.save();
         }

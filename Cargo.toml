@@ -5,7 +5,7 @@ edition = "2021"
 description = "VexClient Launcher"
 publish = false
 default-run = "vexlauncher"
-license = "LicenseRef-Proprietary"
+license = "Apache-2.0"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -41,3 +41,6 @@ panic = "abort"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader"] }
+
+[workspace]
+members = ["native"]

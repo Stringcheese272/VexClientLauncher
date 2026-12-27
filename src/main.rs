@@ -7,6 +7,7 @@ mod files;
 mod game;
 mod instances;
 mod java;
+mod loaders;
 mod modrinth;
 mod net;
 mod updater;
@@ -659,7 +660,10 @@ fn main() {
 
     tauri::Builder::default()
         .setup(|app| {
-            net::set_app(app.handle().clone());
+            let handle = app.handle().clone();
+            net::set_sink(move |ev, label, done, total| {
+                let _ = handle.emit(ev, json!({ "label": label, "done": done, "total": total }));
+            });
             tauri::async_runtime::spawn(live_sync(app.handle().clone()));
             #[cfg(windows)]
             if let Some(w) = app.get_webview_window("main") {

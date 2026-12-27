@@ -25,6 +25,31 @@ pub struct Release {
     pub sha256: String,
     pub signature: String,
     pub notes: String,
+    /// Earlier releases' notes, newest first, so a jump over several versions can show them all.
+    pub history: Vec<PastRelease>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct PastRelease {
+    pub version: String,
+    pub notes: String,
+}
+
+impl Release {
+    /// The notes for everything newer than `from`: this release's, then each skipped one's under its version.
+    pub fn notes_since(&self, from: &str) -> String {
+        let skipped: Vec<&PastRelease> = self.history.iter().filter(|h| is_newer(&h.version, from) && is_newer(&self.version, &h.version)).collect();
+        if skipped.is_empty() {
+            return self.notes.clone();
+        }
+        let strip = |n: &str| n.lines().filter(|l| !l.trim_start().starts_with("# ")).collect::<Vec<_>>().join("\n");
+        let mut out = format!("## {}\n{}", self.version, strip(&self.notes));
+        for h in skipped {
+            out.push_str(&format!("\n## {}\n{}", h.version, strip(&h.notes)));
+        }
+        out
+    }
 }
 
 pub fn current() -> &'static str {
@@ -68,7 +93,16 @@ fn updates_dir() -> PathBuf {
 
 /// The newest release, if it is newer than this build.
 pub async fn check() -> Result<Option<Release>> {
-    let resp = net::client().get(UPDATE_URL).send().await?;
+    // Test builds only look for updates when pointed at a test server (VEX_UPDATE_URL).
+    if cfg!(debug_assertions) && std::env::var("VEX_UPDATE_URL").is_err() {
+        return Ok(None);
+    }
+    // Debug builds only: VEX_UPDATE_URL points at a test latest.json (e.g. on localhost).
+    #[cfg(debug_assertions)]
+    let url = std::env::var("VEX_UPDATE_URL").unwrap_or_else(|_| UPDATE_URL.to_string());
+    #[cfg(not(debug_assertions))]
+    let url = UPDATE_URL.to_string();
+    let resp = net::client().get(&url).send().await?;
     // Nothing published yet: there is no newer version.
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
@@ -103,6 +137,14 @@ pub async fn download(release: &Release) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// The downloaded exe for this release, if it is still there and passes its signature check.
+pub fn staged_file(release: &Release) -> Option<PathBuf> {
+    let path = updates_dir().join(format!("VexClientLauncher-{}.exe", release.version));
+    let bytes = std::fs::read(&path).ok()?;
+    verify(&bytes, release).ok()?;
+    Some(path)
+}
+
 /// Replaces the running exe with the new one and starts it. Does not return on success.
 pub fn install_and_restart(new_exe: &PathBuf) -> Result<()> {
     let exe = std::env::current_exe()?;
@@ -119,10 +161,35 @@ pub fn install_and_restart(new_exe: &PathBuf) -> Result<()> {
     std::process::exit(0);
 }
 
+/// The newest published version, asked for at start with a short timeout (None when offline).
+fn quick_latest() -> Option<String> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    rt.block_on(async {
+        let c = reqwest::Client::builder().timeout(std::time::Duration::from_secs(4)).build().ok()?;
+        let r: Release = c.get(UPDATE_URL).send().await.ok()?.json().await.ok()?;
+        Some(r.version)
+    })
+}
+
 /// On start: delete the previous exe, and install a downloaded update if there is one.
 pub fn apply_staged_on_start() {
+    // Test builds share the data folder with the installed launcher: they leave its updates alone.
+    if cfg!(debug_assertions) {
+        return;
+    }
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(exe.with_extension("old"));
+        // Right after an update the previous exe may still be closing: keep trying for a few seconds.
+        let old = exe.with_extension("old");
+        if old.exists() {
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    if std::fs::remove_file(&old).is_ok() || !old.exists() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+            });
+        }
     }
     let staged = updates_dir().join("staged.json");
     let Some(release) = config::read_json::<Release>(&staged) else { return };
@@ -130,6 +197,14 @@ pub fn apply_staged_on_start() {
         let _ = std::fs::remove_file(&staged);
         let _ = std::fs::remove_dir_all(updates_dir());
         return;
+    }
+    // A newer release may have come out since this one was downloaded: then skip it (the launcher
+    // fetches the newest after starting), rather than restarting twice.
+    if let Some(latest) = quick_latest() {
+        if is_newer(&latest, &release.version) {
+            let _ = std::fs::remove_file(&staged);
+            return;
+        }
     }
     let path = updates_dir().join(format!("VexClientLauncher-{}.exe", release.version));
     match std::fs::read(&path) {
@@ -183,5 +258,26 @@ mod check_test {
     #[ignore]
     async fn missing_file_is_up_to_date() {
         println!("check: {:?}", super::check().await.map(|r| r.map(|r| r.version)));
+    }
+}
+
+#[cfg(test)]
+mod tests_notes {
+    use super::*;
+
+    #[test]
+    fn notes_since_joins_skipped_releases() {
+        let rel = Release {
+            version: "0.1.7".into(),
+            notes: "# What's new\n- seven".into(),
+            history: vec![
+                PastRelease { version: "0.1.6".into(), notes: "# What's new\n- six".into() },
+                PastRelease { version: "0.1.5".into(), notes: "# What's new\n- five".into() },
+                PastRelease { version: "0.1.4".into(), notes: "- four".into() },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(rel.notes_since("0.1.6"), "# What's new\n- seven");
+        assert_eq!(rel.notes_since("0.1.4"), "## 0.1.7\n- seven\n## 0.1.6\n- six\n## 0.1.5\n- five");
     }
 }
