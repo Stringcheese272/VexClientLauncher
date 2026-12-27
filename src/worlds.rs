@@ -244,8 +244,15 @@ async fn unpack_curseforge(archive_path: &Path, title: &str) -> Result<Instance>
     if zip.len() > MAX_ARCHIVE_ENTRIES {
         bail!("The CurseForge modpack contains too many files");
     }
+    let has_pack_metadata = zip.file_names().any(|name| name == "pack.mcmeta");
     let manifest: Value = {
-        let entry = zip.by_name("manifest.json").context("not a CurseForge modpack")?;
+        let entry = match zip.by_name("manifest.json") {
+            Ok(entry) => entry,
+            Err(_) if has_pack_metadata => {
+                bail!("This CurseForge download is a datapack or resource pack, not a modpack. Choose a modpack file to create an instance.")
+            }
+            Err(_) => bail!("This CurseForge download is not an installable modpack (manifest.json is missing)"),
+        };
         if entry.size() > MAX_MANIFEST_BYTES {
             bail!("The CurseForge modpack manifest is too large");
         }

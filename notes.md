@@ -1,2 +1,2 @@
 # What's new
-- Fixed CurseForge modpack installs when the newest file's download link is temporarily unavailable.
+- Fixed CurseForge modpack downloads when the service cannot resolve a file's download link.
