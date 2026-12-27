@@ -25,11 +25,12 @@ function clientAddress(req) {
   return req.socket.remoteAddress || "unknown";
 }
 
-function rateLimited(address, now, limit) {
-  let record = requests.get(address);
+function rateLimited(address, scope, now, limit) {
+  const bucket = `${scope}:${address}`;
+  let record = requests.get(bucket);
   if (!record || now - record.startedAt >= WINDOW_MS) {
     record = { startedAt: now, count: 0 };
-    requests.set(address, record);
+    requests.set(bucket, record);
   }
   record.count += 1;
   if (requests.size > 2000) {
@@ -68,7 +69,7 @@ async function curseforgeJson(url, key) {
 async function search(req, res, url) {
   const key = apiKey(res);
   if (!key) return;
-  if (rateLimited(clientAddress(req), Date.now(), MAX_REQUESTS_PER_WINDOW)) {
+  if (rateLimited(clientAddress(req), "search", Date.now(), MAX_REQUESTS_PER_WINDOW)) {
     return reply(res, 429, { error: "Too many CurseForge searches; try again shortly" });
   }
 
@@ -136,7 +137,7 @@ async function search(req, res, url) {
 async function files(req, res, url) {
   const key = apiKey(res);
   if (!key) return;
-  if (rateLimited(clientAddress(req), Date.now(), MAX_FILE_REQUESTS_PER_WINDOW)) {
+  if (rateLimited(clientAddress(req), "files", Date.now(), MAX_FILE_REQUESTS_PER_WINDOW)) {
     return reply(res, 429, { error: "Too many CurseForge file requests; try again shortly" });
   }
 
@@ -181,7 +182,7 @@ async function files(req, res, url) {
 async function downloadUrl(req, res, url) {
   const key = apiKey(res);
   if (!key) return;
-  if (rateLimited(clientAddress(req), Date.now(), MAX_FILE_REQUESTS_PER_WINDOW)) {
+  if (rateLimited(clientAddress(req), "files", Date.now(), MAX_FILE_REQUESTS_PER_WINDOW)) {
     return reply(res, 429, { error: "Too many CurseForge file requests; try again shortly" });
   }
 
