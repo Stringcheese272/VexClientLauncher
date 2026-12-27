@@ -4,6 +4,7 @@ const API = "https://api.curseforge.com/v1/mods/search";
 const PAGE_SIZE = 24;
 const WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 40;
+const MAX_FILE_REQUESTS_PER_WINDOW = 240;
 const requests = new Map();
 const LOADER_IDS = { forge: 1, fabric: 4, quilt: 5, neoforge: 6 };
 const SORT_IDS = { relevance: 2, updated: 3, downloads: 6, newest: 11 };
@@ -24,7 +25,7 @@ function clientAddress(req) {
   return req.socket.remoteAddress || "unknown";
 }
 
-function rateLimited(address, now) {
+function rateLimited(address, now, limit) {
   let record = requests.get(address);
   if (!record || now - record.startedAt >= WINDOW_MS) {
     record = { startedAt: now, count: 0 };
@@ -36,13 +37,38 @@ function rateLimited(address, now) {
       if (now - value.startedAt >= WINDOW_MS) requests.delete(key);
     }
   }
-  return record.count > MAX_REQUESTS_PER_WINDOW;
+  return record.count > limit;
+}
+
+function apiKey(res) {
+  const key = process.env.CURSEFORGE_API_KEY;
+  if (!key) {
+    reply(res, 503, { error: "CurseForge search is not configured" });
+    return null;
+  }
+  return key;
+}
+
+function validId(value) {
+  return /^\d{1,12}$/.test(value || "") && Number(value) > 0;
+}
+
+async function curseforgeJson(url, key) {
+  const upstream = await fetch(url, {
+    headers: { "x-api-key": key },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!upstream.ok) {
+    console.error(`[curseforge] upstream returned ${upstream.status}`);
+    throw new Error("CurseForge search is temporarily unavailable");
+  }
+  return upstream.json();
 }
 
 async function search(req, res, url) {
-  const key = process.env.CURSEFORGE_API_KEY;
-  if (!key) return reply(res, 503, { error: "CurseForge search is not configured" });
-  if (rateLimited(clientAddress(req), Date.now())) {
+  const key = apiKey(res);
+  if (!key) return;
+  if (rateLimited(clientAddress(req), Date.now(), MAX_REQUESTS_PER_WINDOW)) {
     return reply(res, 429, { error: "Too many CurseForge searches; try again shortly" });
   }
 
@@ -77,17 +103,9 @@ async function search(req, res, url) {
   }
 
   try {
-    const upstream = await fetch(`${API}?${params}`, {
-      headers: { "x-api-key": key },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!upstream.ok) {
-      console.error(`[curseforge] upstream returned ${upstream.status}`);
-      return reply(res, 502, { error: "CurseForge search is temporarily unavailable" });
-    }
-    const data = await upstream.json();
+    const payload = await curseforgeJson(`${API}?${params}`, key);
     const route = kind === "mod" ? "mc-mods" : "mc-modpacks";
-    const hits = Array.isArray(data.data) ? data.data.map(project => {
+    const hits = Array.isArray(payload.data) ? payload.data.map(project => {
       const slug = typeof project.slug === "string" ? project.slug : "";
       const author = Array.isArray(project.authors) && project.authors[0] &&
         typeof project.authors[0].name === "string" ? project.authors[0].name : "Unknown";
@@ -101,16 +119,108 @@ async function search(req, res, url) {
         description: typeof project.summary === "string" ? project.summary : "",
         icon_url: project.logo && typeof project.logo.url === "string" ? project.logo.url : "",
         featured_gallery: "",
+        provider: "curseforge",
         website_url: `https://www.curseforge.com/minecraft/${route}/${encodeURIComponent(slug)}`,
       };
     }) : [];
     return reply(res, 200, {
       hits,
-      total_hits: Number(data.pagination && data.pagination.totalCount) || 0,
+      total_hits: Number(payload.pagination && payload.pagination.totalCount) || 0,
     });
   } catch (error) {
     console.error("[curseforge] search request failed:", error.message);
     return reply(res, 502, { error: "CurseForge search is temporarily unavailable" });
+  }
+}
+
+async function files(req, res, url) {
+  const key = apiKey(res);
+  if (!key) return;
+  if (rateLimited(clientAddress(req), Date.now(), MAX_FILE_REQUESTS_PER_WINDOW)) {
+    return reply(res, 429, { error: "Too many CurseForge file requests; try again shortly" });
+  }
+
+  const projectId = url.searchParams.get("projectId") || "";
+  const kind = url.searchParams.get("kind") || "mod";
+  const mc = url.searchParams.get("mc") || "";
+  const loader = url.searchParams.get("loader") || "";
+  if (!validId(projectId) || !["mod", "modpack"].includes(kind) ||
+      (mc && !/^[A-Za-z0-9._-]{1,32}$/.test(mc)) ||
+      (loader && kind === "mod" && !Object.hasOwn(LOADER_IDS, loader))) {
+    return reply(res, 400, { error: "Invalid CurseForge file query" });
+  }
+
+  const params = new URLSearchParams({ pageSize: "50", index: "0" });
+  if (mc) params.set("gameVersion", mc);
+  if (kind === "mod" && loader) params.set("modLoaderType", String(LOADER_IDS[loader]));
+
+  try {
+    const payload = await curseforgeJson(`https://api.curseforge.com/v1/mods/${projectId}/files?${params}`, key);
+    const list = Array.isArray(payload.data) ? payload.data : [];
+    const result = list.filter(file => file.isAvailable !== false).map(file => {
+      const hash = Array.isArray(file.hashes) ? file.hashes.find(item => item.algo === 1) : null;
+      return {
+        id: String(file.id),
+        displayName: typeof file.displayName === "string" ? file.displayName : "",
+        fileName: typeof file.fileName === "string" ? file.fileName : "",
+        downloadUrl: typeof file.downloadUrl === "string" ? file.downloadUrl : "",
+        fileLength: Number(file.fileLength) || 0,
+        sha1: hash && typeof hash.value === "string" ? hash.value : "",
+        gameVersions: Array.isArray(file.gameVersions) ? file.gameVersions : [],
+        fileDate: typeof file.fileDate === "string" ? file.fileDate : "",
+        releaseType: Number(file.releaseType) || 0,
+      };
+    });
+    return reply(res, 200, { files: result });
+  } catch (error) {
+    console.error("[curseforge] file lookup failed:", error.message);
+    return reply(res, 502, { error: "CurseForge files are temporarily unavailable" });
+  }
+}
+
+async function downloadUrl(req, res, url) {
+  const key = apiKey(res);
+  if (!key) return;
+  if (rateLimited(clientAddress(req), Date.now(), MAX_FILE_REQUESTS_PER_WINDOW)) {
+    return reply(res, 429, { error: "Too many CurseForge file requests; try again shortly" });
+  }
+
+  const projectId = url.searchParams.get("projectId") || "";
+  const fileId = url.searchParams.get("fileId") || "";
+  if (!validId(projectId) || !validId(fileId)) {
+    return reply(res, 400, { error: "Invalid CurseForge file identifier" });
+  }
+
+  try {
+    const filePayload = await curseforgeJson(
+      `https://api.curseforge.com/v1/mods/${projectId}/files/${fileId}`,
+      key,
+    );
+    const file = filePayload.data;
+    if (!file || file.isAvailable === false) {
+      return reply(res, 404, { error: "This CurseForge file is no longer available" });
+    }
+    let target = typeof file.downloadUrl === "string" ? file.downloadUrl : "";
+    if (!target.startsWith("https://")) {
+      const downloadPayload = await curseforgeJson(
+        `https://api.curseforge.com/v1/mods/${projectId}/files/${fileId}/download-url`,
+        key,
+      );
+      target = typeof downloadPayload.data === "string" ? downloadPayload.data : "";
+    }
+    if (!target.startsWith("https://")) {
+      return reply(res, 404, { error: "CurseForge does not allow this file to be downloaded directly" });
+    }
+    const hash = Array.isArray(file.hashes) ? file.hashes.find(item => item.algo === 1) : null;
+    return reply(res, 200, {
+      downloadUrl: target,
+      fileName: typeof file.fileName === "string" ? file.fileName : "",
+      fileLength: Number(file.fileLength) || 0,
+      sha1: hash && typeof hash.value === "string" ? hash.value : "",
+    });
+  } catch (error) {
+    console.error("[curseforge] download URL lookup failed:", error.message);
+    return reply(res, 502, { error: "CurseForge download is temporarily unavailable" });
   }
 }
 
@@ -121,13 +231,21 @@ function handle(req, res) {
   } catch {
     return false;
   }
-  if (url.pathname !== "/curseforge/search") return false;
+  if (!["/curseforge/search", "/curseforge/files", "/curseforge/download-url"].includes(url.pathname)) return false;
   if (req.method === "OPTIONS") {
     res.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, OPTIONS",
     });
     res.end();
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/curseforge/files") {
+    void files(req, res, url);
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/curseforge/download-url") {
+    void downloadUrl(req, res, url);
     return true;
   }
   if (req.method !== "GET") {

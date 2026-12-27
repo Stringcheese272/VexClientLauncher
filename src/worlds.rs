@@ -152,6 +152,139 @@ pub async fn install_modpack(project: &str, title: &str) -> Result<Instance> {
     result
 }
 
+/// Installs a CurseForge modpack from its manifest, resolving mod downloads through the key-hiding service.
+pub async fn install_curseforge_modpack(project: &str, title: &str) -> Result<Instance> {
+    let candidates = crate::curseforge::files(project, "modpack", "", "").await?;
+    let file = candidates.first().ok_or_else(|| anyhow!("This CurseForge modpack has no downloadable files"))?;
+    let archive_file = crate::curseforge::file_download(project, file).await?;
+    let archive_url = archive_file["downloadUrl"].as_str().unwrap_or_default().to_string();
+    if archive_url.is_empty() {
+        bail!("CurseForge didn't provide a modpack download");
+    }
+    let tmp = crate::config::dir("tmp").join(format!("curseforge-pack-{}.zip", instances::now()));
+    net::progress("Downloading CurseForge modpack", 0, 1);
+    let download = net::download(&Dl {
+        url: archive_url,
+        path: tmp.clone(),
+        sha1: archive_file["sha1"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
+        size: archive_file["fileLength"].as_u64().filter(|n| *n > 0),
+    })
+    .await;
+    if let Err(error) = download {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    let result = unpack_curseforge(&tmp, title).await;
+    let _ = std::fs::remove_file(&tmp);
+    result
+}
+
+async fn unpack_curseforge(archive_path: &Path, title: &str) -> Result<Instance> {
+    const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+    const MAX_FILES: usize = 500;
+    const MAX_ARCHIVE_ENTRIES: usize = 20_000;
+    const MAX_OVERRIDE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive_path)?)?;
+    if zip.len() > MAX_ARCHIVE_ENTRIES {
+        bail!("The CurseForge modpack contains too many files");
+    }
+    let manifest: Value = {
+        let entry = zip.by_name("manifest.json").context("not a CurseForge modpack")?;
+        if entry.size() > MAX_MANIFEST_BYTES {
+            bail!("The CurseForge modpack manifest is too large");
+        }
+        let mut text = String::new();
+        entry.take(MAX_MANIFEST_BYTES + 1).read_to_string(&mut text)?;
+        serde_json::from_str(&text).context("reading CurseForge modpack manifest")?
+    };
+    let mc = manifest["minecraft"]["version"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("The CurseForge modpack doesn't specify a Minecraft version"))?;
+    let loaders = manifest["minecraft"]["modLoaders"].as_array().ok_or_else(|| anyhow!("The CurseForge modpack doesn't specify a mod loader"))?;
+    let loader_entry = loaders
+        .iter()
+        .find(|l| l["primary"].as_bool() == Some(true))
+        .or_else(|| loaders.first())
+        .ok_or_else(|| anyhow!("The CurseForge modpack doesn't specify a mod loader"))?;
+    let id = loader_entry["id"].as_str().ok_or_else(|| anyhow!("The CurseForge modpack has an invalid mod loader"))?;
+    let (loader, loader_version) = id
+        .split_once('-')
+        .filter(|(loader, version)| matches!(*loader, "fabric" | "quilt" | "forge" | "neoforge") && !version.is_empty())
+        .ok_or_else(|| anyhow!("The CurseForge modpack uses an unsupported mod loader"))?;
+    let pack_name = if title.trim().is_empty() {
+        manifest["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("CurseForge Modpack")
+    } else {
+        title.trim()
+    };
+    let mut inst = instances::create(pack_name, mc, loader, loader_version, false)?;
+    inst.modpack = pack_name.to_string();
+    inst.save()?;
+    let root = inst.game_dir();
+
+    let install = async {
+        let files = manifest["files"].as_array().ok_or_else(|| anyhow!("The CurseForge modpack manifest has no file list"))?;
+        if files.len() > MAX_FILES {
+            bail!("The CurseForge modpack lists too many downloadable files");
+        }
+        let required: Vec<_> = files.iter().filter(|f| f["required"].as_bool() != Some(false)).collect();
+        let mut downloads = Vec::with_capacity(required.len());
+        for (index, item) in required.into_iter().enumerate() {
+            let project_id = item["projectID"].as_u64().ok_or_else(|| anyhow!("The CurseForge modpack has an invalid project id"))?;
+            let file_id = item["fileID"].as_u64().ok_or_else(|| anyhow!("The CurseForge modpack has an invalid file id"))?;
+            net::progress("Resolving CurseForge modpack files", index, files.len());
+            let download = crate::curseforge::file_download(
+                &project_id.to_string(),
+                &serde_json::json!({ "id": file_id.to_string() }),
+            )
+            .await?;
+            let filename = download["fileName"].as_str().unwrap_or_default();
+            if filename.is_empty() || filename.contains(['/', '\\']) {
+                bail!("CurseForge returned an invalid modpack filename");
+            }
+            let url = download["downloadUrl"].as_str().unwrap_or_default();
+            if !url.starts_with("https://") {
+                bail!("CurseForge didn't provide a modpack file download");
+            }
+            downloads.push(Dl {
+                url: url.to_string(),
+                path: instances::content_dir(&inst, "mod").join(filename),
+                sha1: download["sha1"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
+                size: download["fileLength"].as_u64().filter(|n| *n > 0),
+            });
+        }
+        net::download_all("Downloading CurseForge modpack files", downloads).await?;
+
+        let override_prefix = manifest["overrides"].as_str().filter(|s| !s.is_empty()).unwrap_or("overrides");
+        if override_prefix.contains(['/', '\\', ':']) || override_prefix == "." || override_prefix == ".." {
+            bail!("The CurseForge modpack has an invalid overrides directory");
+        }
+        let prefix = format!("{override_prefix}/");
+        let mut total_override_bytes = 0u64;
+        for index in 0..zip.len() {
+            let mut entry = zip.by_index(index)?;
+            let Some(relative) = entry.name().strip_prefix(&prefix).map(str::to_string) else { continue };
+            if relative.is_empty() || entry.is_dir() {
+                continue;
+            }
+            total_override_bytes = total_override_bytes.saturating_add(entry.size());
+            if total_override_bytes > MAX_OVERRIDE_BYTES {
+                bail!("The CurseForge modpack overrides are too large");
+            }
+            let out = inside(&root, &relative)?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut file = std::fs::File::create(out)?;
+            std::io::copy(&mut entry, &mut file)?;
+        }
+        anyhow::Ok(())
+    };
+    if let Err(error) = install.await {
+        let _ = instances::delete(&inst.id);
+        return Err(error);
+    }
+    Ok(inst)
+}
+
 /// The loader a .mrpack's dependencies name, as (loader, version in the launcher's format).
 fn pack_loader(deps: &Value, mc: &str) -> Option<(&'static str, String)> {
     if let Some(v) = deps["fabric-loader"].as_str() {

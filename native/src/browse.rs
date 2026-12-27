@@ -430,11 +430,11 @@ impl App {
         let icon_url = s(h, "icon_url").to_string();
         let gal = s(h, "featured_gallery").to_string();
         let icon_tex = if icon_url.is_empty() { self.img.get(&self.br, "asset:logo.png") } else { self.img.get(&self.br, &icon_url) };
-        let installed = !curseforge && self.browse.target.as_ref().map(|t| self.browse.installed.contains(&format!("{t}/{pid}"))).unwrap_or(false);
-        let busy = !curseforge && self.browse.installing.contains(&pid);
-        let label = if curseforge { "Open CurseForge" } else if busy { "Installing…" } else if installed { "Installed" } else if self.browse.kind == "modpack" { "Create instance" } else { "Install" };
+        let installed = self.browse.target.as_ref().map(|t| self.browse.installed.contains(&format!("{t}/{pid}"))).unwrap_or(false);
+        let busy = self.browse.installing.contains(&pid);
+        let label = if busy { "Installing…" } else if installed { "Installed" } else if self.browse.kind == "modpack" { "Create instance" } else { "Install" };
         let bg = p.layout_no_wrap(label.to_string(), font(12.0, W::Semi), FG);
-        let bw = bg.size().x + 24.0 + if busy || curseforge { 0.0 } else { 19.0 };
+        let bw = bg.size().x + 24.0 + if busy || installed { 0.0 } else { 19.0 };
         let (ic_r, text_x, text_top, text_w, btn_r);
         if list {
             ic_r = Rect::from_min_size(Pos2::new(r.left() + 10.0, r.center().y - 28.0), Vec2::splat(56.0));
@@ -488,17 +488,13 @@ impl App {
             p.rect_filled(btn_r, CornerRadius::same(7), fade(lerp_color(ACCENT, ACCENT_H, bt)).gamma_multiply(if busy { 0.7 } else { 1.0 }));
         }
         let fg = if installed { FG2 } else { ON_ACCENT };
-        if !busy && !curseforge {
+        if !busy {
             icons::paint(&p, if installed { "check" } else { "dl" }, Pos2::new(btn_r.left() + 12.0 + 6.5, btn_r.center().y), 13.0, fade(fg));
         }
-        p.galley_with_override_text_color(Pos2::new(btn_r.left() + 12.0 + if busy || curseforge { 0.0 } else { 19.0 }, btn_r.center().y - bg.size().y / 2.0), bg, fade(fg));
+        p.galley_with_override_text_color(Pos2::new(btn_r.left() + 12.0 + if busy || installed { 0.0 } else { 19.0 }, btn_r.center().y - bg.size().y / 2.0), bg, fade(fg));
         if bresp.clicked() {
             if !installed && !busy {
-                if curseforge {
-                    self.open_curseforge_hit(h);
-                } else {
-                    self.install_hit(h.clone());
-                }
+                self.install_hit(h.clone());
             }
         } else if resp.clicked() {
             if curseforge {
@@ -591,6 +587,9 @@ impl App {
 
     fn install_hit(&mut self, h: Value) {
         if self.browse.kind == "modpack" {
+            if s(&h, "provider") == "curseforge" {
+                return self.install_curseforge_modpack(h);
+            }
             return self.install_modpack(h);
         }
         let Some(t) = self.target_inst() else {
@@ -624,9 +623,16 @@ impl App {
         }
         self.browse.installing.insert(pid.clone());
         self.run(async move {
-            let r = match crate::modrinth::install(&inst, &pid, &kind).await {
+            let curseforge = s(&h, "provider") == "curseforge";
+            let r = match if curseforge {
+                crate::curseforge::install_mod(&inst, &pid).await
+            } else {
+                crate::modrinth::install(&inst, &pid, &kind).await
+            } {
                 // A mod (or a dependency) that was already there in another version: keep only the new one.
-                Ok(files) if !kind.starts_with("datapack") => crate::modmeta::remove_other_versions(&inst, &kind, &files).await.map(|_| files),
+                Ok(files) if !curseforge && !kind.starts_with("datapack") => {
+                    crate::modmeta::remove_other_versions(&inst, &kind, &files).await.map(|_| files)
+                }
                 r => r,
             };
             Box::new(move |a: &mut App| {
@@ -677,6 +683,47 @@ impl App {
                 }) as Apply
             });
         });
+    }
+
+    fn install_curseforge_modpack(&mut self, h: Value) {
+        let title = s(&h, "title").to_string();
+        let pid = s(&h, "project_id").to_string();
+        self.confirm(
+            &format!("Create an instance from {title}?"),
+            "The launcher downloads the newest CurseForge version and its required files, then creates an instance using the modpack's Minecraft version and loader. Your other instances aren't changed.",
+            "Create instance",
+            false,
+            move |a| {
+                if a.busy.is_none() {
+                    a.busy = Some("modpack".into());
+                }
+                a.progress = Some((format!("Installing {title}"), 0, 0));
+                a.browse.installing.insert(pid.clone());
+                a.run(async move {
+                    let r = crate::worlds::install_curseforge_modpack(&pid, &title).await;
+                    Box::new(move |a: &mut App| {
+                        a.browse.installing.remove(&pid);
+                        if a.busy.as_deref() == Some("modpack") {
+                            a.busy = None;
+                        }
+                        a.progress = None;
+                        match r {
+                            Ok(inst) => {
+                                a.note(format!("Created {} from the {title} modpack", inst.name), false);
+                                a.toast(format!("{title} is ready"), false);
+                                a.refresh();
+                                a.open_instance(&inst.id, "overview", Page::Library);
+                                a.offer_vex(&inst);
+                            }
+                            Err(e) => {
+                                a.toast(format!("{e:#}"), true);
+                                a.note(format!("Couldn't install {title}: {e:#}"), true);
+                            }
+                        }
+                    }) as Apply
+                });
+            },
+        );
     }
 
     /// Data packs go into one world: use `preset` if it's still there, otherwise ask.

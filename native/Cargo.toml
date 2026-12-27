@@ -1,6 +1,6 @@
 [package]
 name = "vexnative"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2021"
 description = "VexClient Launcher"
 publish = false
