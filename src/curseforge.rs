@@ -4,6 +4,7 @@ use crate::instances::{self, Instance};
 use crate::net::{self, Dl};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
+use std::time::Duration;
 
 const API: &str = "https://service.vexclient.dev/curseforge/search";
 const FILES_API: &str = "https://service.vexclient.dev/curseforge/files";
@@ -75,23 +76,94 @@ pub async fn file_download(project_id: &str, file: &Value) -> Result<Value> {
     if direct.starts_with("https://") {
         return Ok(file.clone());
     }
-    let file_id = file["id"].as_str().ok_or_else(|| anyhow!("CurseForge returned an invalid file id"))?;
-    let response = net::client()
-        .get(DOWNLOAD_API)
-        .query(&[("projectId", project_id), ("fileId", file_id)])
-        .send()
-        .await
-        .context("requesting a CurseForge download link")?;
-    if !response.status().is_success() {
+    let file_id = file["id"]
+        .as_str()
+        .ok_or_else(|| anyhow!("CurseForge returned an invalid file id"))?;
+    let mut last_error = None;
+    for attempt in 0..3 {
+        let response = match net::client()
+            .get(DOWNLOAD_API)
+            .query(&[("projectId", project_id), ("fileId", file_id)])
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                last_error = Some(error.into());
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_millis(300 * (attempt + 1))).await;
+                    continue;
+                }
+                break;
+            }
+        };
+        if response.status().is_success() {
+            let data: Value = response
+                .json()
+                .await
+                .context("reading CurseForge download link")?;
+            let url = data["downloadUrl"].as_str().unwrap_or_default();
+            if !url.starts_with("https://") {
+                bail!("CurseForge does not allow this file to be downloaded directly");
+            }
+            return Ok(data);
+        }
+
+        let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(|seconds| Duration::from_secs(seconds.min(3)));
         let message = response.text().await.unwrap_or_default();
-        bail!("CurseForge couldn't provide a download link: {message}");
+        let retryable =
+            status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+        last_error = Some(anyhow!(
+            "CurseForge download-link service returned {status}: {}",
+            response_error(&message)
+        ));
+        if retryable && attempt < 2 {
+            tokio::time::sleep(
+                retry_after.unwrap_or_else(|| Duration::from_millis(300 * (attempt + 1))),
+            )
+            .await;
+            continue;
+        }
+        break;
     }
-    let data: Value = response.json().await.context("reading CurseForge download link")?;
-    let url = data["downloadUrl"].as_str().unwrap_or_default();
-    if !url.starts_with("https://") {
-        bail!("CurseForge does not allow this file to be downloaded directly");
+    let last_error = last_error.unwrap_or_else(|| anyhow!("CurseForge couldn't provide a download link"));
+    let listed_files = match files(project_id, "mod", "", "").await {
+        Ok(files) => files,
+        Err(error) => {
+            return Err(anyhow!(
+                "{last_error:#}; looking up the file in the CurseForge file list also failed: {error:#}"
+            ));
+        }
+    };
+    if let Some(file) = listed_files.into_iter().find(|listed| {
+        listed["id"].as_str() == Some(file_id)
+            && listed["downloadUrl"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("https://"))
+    }) {
+        return Ok(file);
     }
-    Ok(data)
+    Err(last_error.context(
+        "requesting a CurseForge download link (the file list did not include a direct link either)",
+    ))
+}
+
+fn response_error(body: &str) -> String {
+    let from_json = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| value["error"].as_str().map(str::to_string));
+    let message = from_json.unwrap_or_else(|| body.trim().to_string());
+    if message.is_empty() {
+        "no details returned".to_string()
+    } else {
+        message.chars().take(200).collect()
+    }
 }
 
 /// Installs the newest compatible CurseForge mod file into an existing modded instance.
@@ -116,4 +188,23 @@ pub async fn install_mod(inst: &Instance, project_id: &str) -> Result<Vec<String
     })
     .await?;
     Ok(vec![filename.to_string()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::response_error;
+
+    #[test]
+    fn download_error_uses_service_message() {
+        assert_eq!(
+            response_error(r#"{"error":"CurseForge download is temporarily unavailable"}"#),
+            "CurseForge download is temporarily unavailable"
+        );
+    }
+
+    #[test]
+    fn download_error_limits_unstructured_response() {
+        let message = response_error(&"x".repeat(300));
+        assert_eq!(message.len(), 200);
+    }
 }

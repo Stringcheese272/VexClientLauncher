@@ -155,8 +155,43 @@ pub async fn install_modpack(project: &str, title: &str) -> Result<Instance> {
 /// Installs a CurseForge modpack from its manifest, resolving mod downloads through the key-hiding service.
 pub async fn install_curseforge_modpack(project: &str, title: &str) -> Result<Instance> {
     let candidates = crate::curseforge::files(project, "modpack", "", "").await?;
-    let file = candidates.first().ok_or_else(|| anyhow!("This CurseForge modpack has no downloadable files"))?;
-    let archive_file = crate::curseforge::file_download(project, file).await?;
+    if candidates.is_empty() {
+        bail!("This CurseForge modpack has no downloadable files");
+    }
+    let mut archive_file = None;
+    let mut last_link_error = None;
+    for (index, file) in candidates.iter().take(8).enumerate() {
+        let has_direct_link = file["downloadUrl"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("https://"));
+        if index > 0 && !has_direct_link {
+            continue;
+        }
+        match crate::curseforge::file_download(project, file).await {
+            Ok(download)
+                if download["downloadUrl"]
+                    .as_str()
+                    .is_some_and(|url| url.starts_with("https://")) =>
+            {
+                archive_file = Some(download);
+                break;
+            }
+            Ok(_) => {
+                last_link_error = Some(anyhow!("CurseForge did not return a valid download URL"));
+            }
+            Err(error) => {
+                last_link_error = Some(error);
+            }
+        }
+        if index == 0 {
+            net::progress("Latest CurseForge file unavailable; trying an earlier release", 0, 1);
+        }
+    }
+    let archive_file = archive_file.ok_or_else(|| {
+        last_link_error
+            .unwrap_or_else(|| anyhow!("This CurseForge modpack has no downloadable files"))
+            .context("couldn't resolve a download link for the latest CurseForge modpack files")
+    })?;
     let archive_url = archive_file["downloadUrl"].as_str().unwrap_or_default().to_string();
     if archive_url.is_empty() {
         bail!("CurseForge didn't provide a modpack download");
@@ -252,7 +287,8 @@ async fn unpack_curseforge(archive_path: &Path, title: &str) -> Result<Instance>
                 &project_id.to_string(),
                 &serde_json::json!({ "id": file_id.to_string() }),
             )
-            .await?;
+            .await
+            .with_context(|| format!("resolving CurseForge project {project_id}, file {file_id}"))?;
             let filename = download["fileName"].as_str().unwrap_or_default();
             if filename.is_empty() || filename.contains(['/', '\\']) {
                 bail!("CurseForge returned an invalid modpack filename");
