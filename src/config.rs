@@ -4,25 +4,41 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The Minecraft versions VexClient is built for.
-pub const VEX_VERSIONS: [&str; 6] = ["1.21.9", "1.21.10", "1.21.11", "26.1", "26.2", "26.3"];
+pub const VEX_VERSIONS: [&str; 7] = ["1.21.9", "1.21.10", "1.21.11", "26.1", "26.2", "26.3", "26.4"];
 
-/// The versions as people read them: "1.21.9-26.3".
+/// The versions as people read them: "1.21.9-26.4".
 pub fn vex_range() -> String {
     format!("{}-{}", VEX_VERSIONS[0], VEX_VERSIONS[VEX_VERSIONS.len() - 1])
 }
 
 /// The loaders a VexClient build runs on. Quilt runs the Fabric jar; NeoForge and Forge have their own
-/// jars (vexclient-<v>+<mc>-neoforge.jar, ...-forge.jar).
-pub fn vex_loaders(_build: &str) -> &'static [&'static str] {
-    &["fabric", "quilt", "neoforge", "forge"]
+/// jars (vexclient-<v>+<mc>-neoforge.jar, ...-forge.jar). Quilt has no release for 26.4 yet.
+pub fn vex_loaders(build: &str) -> &'static [&'static str] {
+    match build {
+        "26.4" => &["fabric", "neoforge", "forge"],
+        _ => &["fabric", "quilt", "neoforge", "forge"],
+    }
 }
 
-/// The one Minecraft version a build's NeoForge and Forge jars run on, when the build covers several:
-/// the 26.1 build is made against 26.1.2, and NeoForge and Forge changed too much between 26.1.x releases.
+/// The Minecraft version a build's own NeoForge and Forge jars are made for, when the build covers
+/// several: 26.1 is made against 26.1.2 and 26.4 against 26.4.1. NeoForge and Forge change too much
+/// between those patch releases: 26.4 has its own jar (see vex_jar_label); 26.1 and 26.1.1 have none.
 pub fn vex_forge_only(build: &str) -> Option<&'static str> {
     match build {
         "26.1" => Some("26.1.2"),
+        "26.4" => Some("26.4.1"),
         _ => None,
+    }
+}
+
+/// The version in a VexClient jar's name (vexclient-<v>+<label><suffix>.jar): the build, except for
+/// NeoForge and Forge on 26.4, which have a jar of their own ("26.4.0").
+pub fn vex_jar_label(build: &str, mc: &str, loader: &str) -> String {
+    match vex_forge_only(build) {
+        Some(only) if build == "26.4" && matches!(loader, "neoforge" | "forge") && mc != only => {
+            if mc.matches('.').count() == 1 { format!("{mc}.0") } else { mc.to_string() }
+        }
+        _ => build.to_string(),
     }
 }
 

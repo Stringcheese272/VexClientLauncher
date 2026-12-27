@@ -15,6 +15,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 const PER: u32 = 24;
 
 pub struct BrowseState {
+    pub provider: String,
     pub kind: String,
     /// None: not chosen yet (use the selected instance). Some(""): choose when installing.
     pub target: Option<String>,
@@ -45,6 +46,7 @@ pub struct BrowseState {
 impl BrowseState {
     pub fn new(s: &UiState) -> Self {
         BrowseState {
+            provider: "modrinth".into(),
             kind: "mod".into(),
             target: None,
             from: None,
@@ -100,7 +102,9 @@ impl App {
     fn new_search(&mut self) {
         self.browse.offset = 0;
         self.browse.need = true;
-        self.refresh_installed();
+        if self.browse.provider == "modrinth" {
+            self.refresh_installed();
+        }
     }
 
     /// Marks what the target instance already has (read from its files, so it survives restarts).
@@ -130,6 +134,7 @@ impl App {
         self.browse.seq += 1;
         let seq = self.browse.seq;
         self.browse.error.clear();
+        let provider = self.browse.provider.clone();
         let kind = self.browse.kind.clone();
         let t = if kind == "modpack" { None } else { self.target_inst() };
         if let Some(t) = &t {
@@ -146,7 +151,11 @@ impl App {
         let mc = t.map(|t| t.mc_version).unwrap_or_default();
         let (q, cats, offset, sort) = (self.browse.q.clone(), self.browse.cats.iter().cloned().collect::<Vec<_>>(), self.browse.offset, self.browse.sort.clone());
         self.run(async move {
-            let r = crate::modrinth::search(&q, &kind, &mc, &loader, &cats, offset, &sort).await;
+            let r = if provider == "curseforge" {
+                crate::curseforge::search(&q, &kind, &mc, &loader, offset, &sort).await
+            } else {
+                crate::modrinth::search(&q, &kind, &mc, &loader, &cats, offset, &sort).await
+            };
             Box::new(move |a: &mut App| {
                 if a.browse.seq != seq {
                     return;
@@ -161,7 +170,8 @@ impl App {
                     Err(e) => {
                         a.browse.hits.clear();
                         a.browse.total = 0;
-                        a.browse.error = format!("Couldn't reach Modrinth: {e:#}");
+                        let source = if provider == "curseforge" { "CurseForge" } else { "Modrinth" };
+                        a.browse.error = format!("Couldn't reach {source}: {e:#}");
                     }
                 }
             }) as Apply
@@ -176,7 +186,9 @@ impl App {
     }
 
     pub fn browse_page(&mut self, ui: &mut Ui) {
-        self.refresh_installed();
+        if self.browse.provider == "modrinth" {
+            self.refresh_installed();
+        }
         if self.browse.seen_open != self.page_changed {
             self.browse.seen_open = self.page_changed;
             self.browse.installed_for.0.clear();
@@ -202,7 +214,7 @@ impl App {
             self.run_search();
         }
         let kind = self.browse.kind.clone();
-        if !self.browse.cat_cache.contains_key(&kind) && !self.browse.cats_loading.contains(&kind) {
+        if self.browse.provider == "modrinth" && !self.browse.cat_cache.contains_key(&kind) && !self.browse.cats_loading.contains(&kind) {
             self.browse.cats_loading.insert(kind.clone());
             let k = kind.clone();
             self.run(async move {
@@ -252,11 +264,22 @@ impl App {
                 if r.changed() {
                     self.browse.q_changed = Some(self.now());
                 }
-                provider_seg(ui);
+                if let Some(provider) = provider_seg(ui, &self.browse.provider) {
+                    self.browse.provider = provider;
+                    self.browse.cats.clear();
+                    if self.browse.provider == "curseforge" && !matches!(self.browse.kind.as_str(), "mod" | "modpack") {
+                        self.browse.kind = "mod".into();
+                    }
+                    self.new_search();
+                }
             });
         });
         ui.add_space(10.0);
-        let kinds = [("mod", "Mods"), ("resourcepack", "Textures"), ("shader", "Shaders"), ("datapack", "Data packs"), ("modpack", "Modpacks")];
+        let kinds = if self.browse.provider == "curseforge" {
+            vec![("mod", "Mods"), ("modpack", "Modpacks")]
+        } else {
+            vec![("mod", "Mods"), ("resourcepack", "Textures"), ("shader", "Shaders"), ("datapack", "Data packs"), ("modpack", "Modpacks")]
+        };
         if let Some(k) = widgets::ul_tabs(ui, "kind-seg", &kinds, &kind, 8.0) {
             self.browse.kind = k;
             self.browse.cats.clear();
@@ -266,10 +289,14 @@ impl App {
         ui.painter().hline(inner.x_range(), y - 1.0, Stroke::new(1.0, line()));
         ui.add_space(16.0);
         let body = Rect::from_min_max(ui.cursor().min, inner.max);
-        let cats_r = Rect::from_min_max(body.min, Pos2::new(body.left() + 170.0, body.bottom() - 20.0));
-        let mut cu = ui.new_child(UiBuilder::new().max_rect(cats_r).layout(egui::Layout::top_down(egui::Align::Min)));
-        egui::ScrollArea::vertical().id_salt("cats").auto_shrink([false, false]).show(&mut cu, |ui| self.cats_column(ui));
-        let main = Rect::from_min_max(Pos2::new(cats_r.right() + 20.0, body.top()), body.max);
+        let main = if self.browse.provider == "curseforge" {
+            body
+        } else {
+            let cats_r = Rect::from_min_max(body.min, Pos2::new(body.left() + 170.0, body.bottom() - 20.0));
+            let mut cu = ui.new_child(UiBuilder::new().max_rect(cats_r).layout(egui::Layout::top_down(egui::Align::Min)));
+            egui::ScrollArea::vertical().id_salt("cats").auto_shrink([false, false]).show(&mut cu, |ui| self.cats_column(ui));
+            Rect::from_min_max(Pos2::new(cats_r.right() + 20.0, body.top()), body.max)
+        };
         let mut mu = ui.new_child(UiBuilder::new().max_rect(main).layout(egui::Layout::top_down(egui::Align::Min)));
         mu.horizontal(|ui| {
             let pages = ((self.browse.total as f64) / PER as f64).ceil().max(1.0);
@@ -392,6 +419,7 @@ impl App {
 
     fn project_card(&mut self, ui: &mut Ui, r: Rect, h: &Value, list: bool, alpha: f32) {
         let pid = s(h, "project_id").to_string();
+        let curseforge = self.browse.provider == "curseforge";
         let resp = ui.interact(r, Id::new(("pc", &pid)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let t = hover_t(ui, resp.id, resp.hovered());
         let p = ui.painter().clone();
@@ -400,11 +428,11 @@ impl App {
         let icon_url = s(h, "icon_url").to_string();
         let gal = s(h, "featured_gallery").to_string();
         let icon_tex = if icon_url.is_empty() { self.img.get(&self.br, "asset:logo.png") } else { self.img.get(&self.br, &icon_url) };
-        let installed = self.browse.target.as_ref().map(|t| self.browse.installed.contains(&format!("{t}/{pid}"))).unwrap_or(false);
-        let busy = self.browse.installing.contains(&pid);
-        let label = if busy { "Installing…" } else if installed { "Installed" } else if self.browse.kind == "modpack" { "Create instance" } else { "Install" };
+        let installed = !curseforge && self.browse.target.as_ref().map(|t| self.browse.installed.contains(&format!("{t}/{pid}"))).unwrap_or(false);
+        let busy = !curseforge && self.browse.installing.contains(&pid);
+        let label = if curseforge { "Open CurseForge" } else if busy { "Installing…" } else if installed { "Installed" } else if self.browse.kind == "modpack" { "Create instance" } else { "Install" };
         let bg = p.layout_no_wrap(label.to_string(), font(12.0, W::Semi), FG);
-        let bw = bg.size().x + 24.0 + if busy { 0.0 } else { 19.0 };
+        let bw = bg.size().x + 24.0 + if busy || curseforge { 0.0 } else { 19.0 };
         let (ic_r, text_x, text_top, text_w, btn_r);
         if list {
             ic_r = Rect::from_min_size(Pos2::new(r.left() + 10.0, r.center().y - 28.0), Vec2::splat(56.0));
@@ -444,7 +472,11 @@ impl App {
         let by = format!("by {} · {} downloads", s(h, "author"), fmt_num(h["downloads"].as_f64().unwrap_or(0.0)));
         let by = widgets::ellipsize(&p, &by, &font(11.0, W::Regular), text_w - 16.0);
         let byr = p.text(Pos2::new(text_x, text_top + 21.0), Align2::LEFT_TOP, by, font(11.0, W::Regular), fade(MUTED));
-        icons::paint(&p, "modrinth", Pos2::new(byr.right() + 9.0, byr.center().y), 11.0, fade(rgb(0x1b, 0xd9, 0x6a)));
+        if curseforge {
+            p.text(Pos2::new(byr.right() + 9.0, byr.center().y), Align2::LEFT_CENTER, "CF", font(10.0, W::Semi), fade(rgb(0xff, 0x91, 0x2d)));
+        } else {
+            icons::paint(&p, "modrinth", Pos2::new(byr.right() + 9.0, byr.center().y), 11.0, fade(rgb(0x1b, 0xd9, 0x6a)));
+        }
         widgets::wrapped(&p, Pos2::new(text_x, text_top + if list { 38.0 } else { 42.0 }), s(h, "description"), font(12.0, W::Regular), fade(FG2), text_w, if list { 1 } else { 2 });
         let bresp = ui.interact(btn_r, Id::new(("pci", &pid)), Sense::click());
         let bt = hover_t(ui, bresp.id, bresp.hovered());
@@ -454,16 +486,34 @@ impl App {
             p.rect_filled(btn_r, CornerRadius::same(7), fade(lerp_color(ACCENT, ACCENT_H, bt)).gamma_multiply(if busy { 0.7 } else { 1.0 }));
         }
         let fg = if installed { FG2 } else { ON_ACCENT };
-        if !busy {
+        if !busy && !curseforge {
             icons::paint(&p, if installed { "check" } else { "dl" }, Pos2::new(btn_r.left() + 12.0 + 6.5, btn_r.center().y), 13.0, fade(fg));
         }
-        p.galley_with_override_text_color(Pos2::new(btn_r.left() + 12.0 + if busy { 0.0 } else { 19.0 }, btn_r.center().y - bg.size().y / 2.0), bg, fade(fg));
+        p.galley_with_override_text_color(Pos2::new(btn_r.left() + 12.0 + if busy || curseforge { 0.0 } else { 19.0 }, btn_r.center().y - bg.size().y / 2.0), bg, fade(fg));
         if bresp.clicked() {
             if !installed && !busy {
-                self.install_hit(h.clone());
+                if curseforge {
+                    self.open_curseforge_hit(h);
+                } else {
+                    self.install_hit(h.clone());
+                }
             }
         } else if resp.clicked() {
-            let _ = open::that_detached(format!("https://modrinth.com/{}/{}", s(h, "project_type"), s(h, "slug")));
+            if curseforge {
+                self.open_curseforge_hit(h);
+            } else {
+                let _ = open::that_detached(format!("https://modrinth.com/{}/{}", s(h, "project_type"), s(h, "slug")));
+            }
+        }
+    }
+
+    fn open_curseforge_hit(&mut self, hit: &Value) {
+        let url = s(hit, "website_url");
+        if !url.starts_with("https://www.curseforge.com/minecraft/") {
+            return self.toast("CurseForge returned an invalid project link", true);
+        }
+        if let Err(e) = open::that_detached(url) {
+            self.toast(format!("Couldn't open the CurseForge project: {e}"), true);
         }
     }
 
@@ -661,15 +711,14 @@ fn target_btn(ui: &mut Ui, label: &str) -> egui::Response {
     resp.on_hover_text("Instance to install into").on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn provider_seg(ui: &mut Ui) {
-    let g = ui.painter().layout_no_wrap("Modrinth".into(), font(13.0, W::Semi), FG);
-    let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 28.0 + 27.0 + 6.0, 44.0), Sense::hover());
-    let p = ui.painter();
-    p.rect(r, CornerRadius::same(10), white(0.04), Stroke::new(1.0, line2()), StrokeKind::Inside);
-    let inner = r.shrink(3.0);
-    p.rect_filled(inner, CornerRadius::same(7), white(0.09));
-    icons::paint(p, "modrinth", Pos2::new(inner.left() + 14.0 + 10.0, inner.center().y), 20.0, rgb(0x1b, 0xd9, 0x6a));
-    p.galley(Pos2::new(inner.left() + 14.0 + 27.0, inner.center().y - g.size().y / 2.0), g, FG);
+fn provider_seg(ui: &mut Ui, provider: &str) -> Option<String> {
+    widgets::ul_tabs(
+        ui,
+        "browse-provider",
+        &[("modrinth", "Modrinth"), ("curseforge", "CurseForge")],
+        provider,
+        8.0,
+    )
 }
 
 // ---------- instance picker ----------

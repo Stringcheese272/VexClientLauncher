@@ -468,6 +468,19 @@ mod loader_launch_tests {
     /// loader) in a separate launcher home, and passes when every one reaches its sound engine
     /// (the game is up and showing its menus). Run with:
     /// VEX_TEST_HOME=C:/gtmp/vexloadertest cargo test loader_launch -- --ignored --nocapture
+    fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dst)?;
+        for e in std::fs::read_dir(src)? {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                copy_dir(&e.path(), &dst.join(e.file_name()))?;
+            } else {
+                std::fs::copy(e.path(), dst.join(e.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore]
     fn every_loader_starts() {
@@ -493,8 +506,17 @@ mod loader_launch_tests {
                 }
             };
             println!("{case}: prepared in {:.0}s", t0.elapsed().as_secs_f32());
+            // VEX_TEST_WORLD=<world folder>: copy it in fresh and open it, and pass only once the player is in it.
+            let world = std::env::var("VEX_TEST_WORLD").ok().filter(|w| !w.is_empty());
+            let mut args = prepared.args.clone();
+            if let Some(src) = &world {
+                let dst = prepared.game_dir.join("saves").join("VexTest");
+                let _ = std::fs::remove_dir_all(&dst);
+                copy_dir(std::path::Path::new(src), &dst).unwrap();
+                args.extend(["--quickPlaySingleplayer".to_string(), "VexTest".to_string()]);
+            }
             let mut child = std::process::Command::new(&prepared.java)
-                .args(&prepared.args)
+                .args(&args)
                 .current_dir(&prepared.game_dir)
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::inherit())
@@ -517,7 +539,7 @@ mod loader_launch_tests {
             while started.elapsed().as_secs() < 300 {
                 match rx.recv_timeout(std::time::Duration::from_secs(1)) {
                     Ok(line) => {
-                        if line.contains("Sound engine started") {
+                        if if world.is_some() { line.contains("LoaderTest joined the game") } else { line.contains("Sound engine started") } {
                             ok = true;
                             // VEX_TEST_LINGER=<seconds> keeps the game open a little longer (to reach the title screen).
                             let linger = std::env::var("VEX_TEST_LINGER").ok().and_then(|v| v.parse().ok()).unwrap_or(0u64);

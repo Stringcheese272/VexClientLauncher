@@ -1,0 +1,12 @@
+--- a/server.js
++++ b/server.js
+@@ -10,2 +10,3 @@
+ const http = require("http");
+ const crypto = require("crypto");
++const curseforge = require("./curseforge");
+@@ -467,4 +468,5 @@
+ // ---------- HTTP + WebSocket ----------
+ const server = http.createServer((req, res) => {
+   if (billing.handle(req, res)) return;
++  if (curseforge.handle(req, res)) return;
+   if (req.method === "GET" && (req.url === "/news" || req.url.startsWith("/news?"))) {

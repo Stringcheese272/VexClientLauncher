@@ -53,11 +53,13 @@ pub async fn ensure(major: u32) -> Result<PathBuf> {
         return Ok(java);
     }
     net::progress(&format!("Finding Java {major}"), 0, 1);
+
+    let mut link = String::new();
+    let mut checksum = String::new();
     let api = format!(
         "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?os=windows&architecture=x64&image_type=jre&vendor=eclipse"
     );
-    let mut link = String::new();
-    let mut checksum = String::new();
+
     match net::get_json::<Value>(&api).await {
         Ok(assets) => {
             if let Some(package) = assets
@@ -69,10 +71,11 @@ pub async fn ensure(major: u32) -> Result<PathBuf> {
                 checksum = package["checksum"].as_str().unwrap_or_default().to_lowercase();
             }
         }
-        Err(_) => {
-            net::progress(&format!("Adoptium unavailable, trying GitHub for Java {major}"), 0, 1);
+        Err(_primary_error) => {
+            net::progress(&format!("Adoptium unavailable, trying GitHub mirror for Java {major}"), 0, 1);
         }
     }
+
     if link.is_empty() {
         let (fallback_link, fallback_checksum) = github_java_package(major).await
             .with_context(|| format!("could not find a Java {major} download"))?;

@@ -5,6 +5,8 @@
 mod auth;
 #[path = "../../src/config.rs"]
 mod config;
+#[path = "../../src/curseforge.rs"]
+mod curseforge;
 #[path = "../../src/files.rs"]
 mod files;
 #[path = "../../src/game.rs"]

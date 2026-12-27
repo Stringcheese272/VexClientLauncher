@@ -522,7 +522,7 @@ pub struct NewInstance {
 
 impl NewInstance {
     pub fn new(after: Option<After>) -> Self {
-        NewInstance { name: String::new(), vex: true, mc: String::new(), loader: "fabric".into(), all: None, slot: None, support: crate::loaders::cached(), support_slot: None, only: None, allowed: None, title: None, after }
+        NewInstance { name: String::new(), vex: false, mc: String::new(), loader: "fabric".into(), all: None, slot: None, support: crate::loaders::cached(), support_slot: None, only: None, allowed: None, title: None, after }
     }
 
     #[cfg(debug_assertions)]
@@ -592,7 +592,7 @@ impl Modal for NewInstance {
             let slot: Slot = Default::default();
             let s2 = slot.clone();
             app.run(async move {
-                let v = crate::game::releases().await.unwrap_or_else(|_| vec!["26.3".into(), "26.2".into(), "26.1.2".into(), "1.21.11".into()]);
+                let v = crate::game::releases().await.unwrap_or_else(|_| vec!["26.4.1".into(), "26.3".into(), "26.2".into(), "26.1.2".into(), "1.21.11".into()]);
                 *s2.lock().unwrap() = Some(v);
                 Box::new(|_: &mut App| {}) as Apply
             });

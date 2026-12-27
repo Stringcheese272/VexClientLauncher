@@ -71,7 +71,8 @@ pub fn vex_build_for(mc: &str) -> Option<&'static str> {
 pub fn vex_supports(mc: &str, loader: &str) -> bool {
     vex_build_for(mc).is_some_and(|b| {
         config::vex_loaders(b).contains(&loader)
-            && (!matches!(loader, "neoforge" | "forge") || config::vex_forge_only(b).is_none_or(|only| only == mc))
+            // NeoForge and Forge on 26.1 only run on 26.1.2; 26.4 has a jar for each patch release.
+            && (!matches!(loader, "neoforge" | "forge") || b != "26.1" || mc == "26.1.2")
     })
 }
 
@@ -140,7 +141,7 @@ pub fn ensure_defaults() {
     if instances_dir().exists() {
         return;
     }
-    let defaults = [("VexClient 1.21.11", "1.21.11"), ("VexClient 26.1", "26.1.2"), ("VexClient 26.2", "26.2"), ("VexClient 26.3", "26.3")];
+    let defaults = [("VexClient 1.21.11", "1.21.11"), ("VexClient 26.1", "26.1.2"), ("VexClient 26.2", "26.2"), ("VexClient 26.3", "26.3"), ("VexClient 26.4", "26.4.1")];
     for (i, (name, mc)) in defaults.iter().enumerate() {
         if let Ok(mut inst) = create(name, mc, "fabric", "", true) {
             inst.created += i as u64;
@@ -351,5 +352,31 @@ mod pack_tests {
         let txt = std::fs::read_to_string(inst.game_dir().join("options.txt")).unwrap();
         assert!(txt.starts_with("fov:0.5\nresourcePacks:") && txt.contains("lang:en_us"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod vex_tests {
+    use super::*;
+
+    #[test]
+    fn which_versions_and_loaders_run_vexclient() {
+        assert_eq!(vex_build_for("26.4.1"), Some("26.4"));
+        assert!(vex_supports("26.4", "fabric") && vex_supports("26.4.1", "fabric"));
+        for mc in ["1.21.9", "1.21.10", "1.21.11", "26.1", "26.1.1", "26.1.2", "26.2", "26.3", "26.4", "26.4.1"] {
+            for l in ["fabric", "quilt", "neoforge", "forge"] {
+                // Quilt has no 26.4 release; NeoForge and Forge on 26.1 run on 26.1.2 only.
+                let no = (l == "quilt" && mc.starts_with("26.4")) || (matches!(l, "neoforge" | "forge") && matches!(mc, "26.1" | "26.1.1"));
+                assert_eq!(vex_supports(mc, l), !no, "{mc} {l}");
+            }
+        }
+        assert!(!vex_supports("1.21.8", "fabric"));
+        // NeoForge and Forge get a jar per patch release where the build's own doesn't fit.
+        assert_eq!(config::vex_jar_label("26.4", "26.4", "neoforge"), "26.4.0");
+        assert_eq!(config::vex_jar_label("26.4", "26.4.1", "forge"), "26.4");
+        assert_eq!(config::vex_jar_label("26.4", "26.4", "fabric"), "26.4");
+        assert_eq!(config::vex_jar_label("26.1", "26.1.2", "forge"), "26.1");
+        assert_eq!(config::vex_jar_label("26.2", "26.2", "forge"), "26.2");
+        assert_eq!(config::vex_range(), "1.21.9-26.4");
     }
 }

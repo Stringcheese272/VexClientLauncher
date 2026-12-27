@@ -43,7 +43,8 @@ pub async fn install(_cfg: &Config, inst: &Instance) -> Result<String> {
         "forge" => "-forge",
         _ => "",
     };
-    let name = format!("vexclient-{version}+{build}{suffix}.jar");
+    let label = crate::config::vex_jar_label(build, &inst.mc_version, &inst.loader);
+    let name = format!("vexclient-{version}+{label}{suffix}.jar");
     let path = mods.join(&name);
     // The site can replace a jar under the same name (JAR_BUILD goes up): remember which one we have.
     let marker = inst.dir().join("vexclient-jar.txt");
@@ -53,7 +54,7 @@ pub async fn install(_cfg: &Config, inst: &Instance) -> Result<String> {
         // Download beside it first: if the site doesn't have it, the jar already installed stays.
         let part = mods.join(format!("{name}.part"));
         let _ = std::fs::remove_file(&part);
-        let url = format!("{SITE}/jars/{build}/vexclient-{version}%2B{build}{suffix}.jar?b={jar_build}");
+        let url = format!("{SITE}/jars/{build}/vexclient-{version}%2B{label}{suffix}.jar?b={jar_build}");
         if let Err(e) = net::download(&Dl { url, path: part.clone(), sha1: None, size: None }).await {
             let _ = std::fs::remove_file(&part);
             if let Some(existing) = installed(inst) {
