@@ -41,6 +41,7 @@ mod bridge;
 mod browse;
 mod covers;
 mod dialogs;
+mod discord;
 mod gl3d;
 mod home;
 mod icons;
@@ -108,6 +109,7 @@ fn main() {
     if args.iter().any(|a| a == "--launch") {
         std::process::exit(cli_launch(&args));
     }
+    discord::start();
     let mut vp = egui::ViewportBuilder::default()
         .with_title("VexClient Launcher")
         .with_inner_size([1180.0, 720.0])

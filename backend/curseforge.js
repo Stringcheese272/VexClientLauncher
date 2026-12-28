@@ -3,9 +3,11 @@
 const API = "https://api.curseforge.com/v1/mods/search";
 const PAGE_SIZE = 24;
 const WINDOW_MS = 60_000;
+const ERROR_LOG_WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 40;
 const MAX_FILE_REQUESTS_PER_WINDOW = 240;
 const requests = new Map();
+const loggedErrors = new Map();
 const LOADER_IDS = { forge: 1, fabric: 4, quilt: 5, neoforge: 6 };
 const SORT_IDS = { relevance: 2, updated: 3, downloads: 6, newest: 11 };
 
@@ -54,14 +56,37 @@ function validId(value) {
   return /^\d{1,12}$/.test(value || "") && Number(value) > 0;
 }
 
+function logFailure(operation, error) {
+  const now = Date.now();
+  const status = Number.isInteger(error && error.status) ? error.status : null;
+  const key = `${operation}:${status || "network"}`;
+  const record = loggedErrors.get(key);
+  if (record && now - record.startedAt < ERROR_LOG_WINDOW_MS) {
+    record.suppressed += 1;
+    return;
+  }
+
+  const suppressed = record ? record.suppressed : 0;
+  loggedErrors.set(key, { startedAt: now, suppressed: 0 });
+  if (loggedErrors.size > 1000) {
+    for (const [entry, value] of loggedErrors) {
+      if (now - value.startedAt >= ERROR_LOG_WINDOW_MS) loggedErrors.delete(entry);
+    }
+  }
+  const upstreamStatus = status ? ` (upstream HTTP ${status})` : "";
+  const repeats = suppressed ? `; suppressed ${suppressed} repeats in the previous minute` : "";
+  console.error(`[curseforge] ${operation} failed${upstreamStatus}: ${error.message}${repeats}`);
+}
+
 async function curseforgeJson(url, key) {
   const upstream = await fetch(url, {
     headers: { "x-api-key": key },
     signal: AbortSignal.timeout(10_000),
   });
   if (!upstream.ok) {
-    console.error(`[curseforge] upstream returned ${upstream.status}`);
-    throw new Error("CurseForge search is temporarily unavailable");
+    const error = new Error("CurseForge search is temporarily unavailable");
+    error.status = upstream.status;
+    throw error;
   }
   return upstream.json();
 }
@@ -129,7 +154,7 @@ async function search(req, res, url) {
       total_hits: Number(payload.pagination && payload.pagination.totalCount) || 0,
     });
   } catch (error) {
-    console.error("[curseforge] search request failed:", error.message);
+    logFailure("search request", error);
     return reply(res, 502, { error: "CurseForge search is temporarily unavailable" });
   }
 }
@@ -174,7 +199,7 @@ async function files(req, res, url) {
     });
     return reply(res, 200, { files: result });
   } catch (error) {
-    console.error("[curseforge] file lookup failed:", error.message);
+    logFailure("file lookup", error);
     return reply(res, 502, { error: "CurseForge files are temporarily unavailable" });
   }
 }
@@ -220,7 +245,7 @@ async function downloadUrl(req, res, url) {
       sha1: hash && typeof hash.value === "string" ? hash.value : "",
     });
   } catch (error) {
-    console.error("[curseforge] download URL lookup failed:", error.message);
+    logFailure("download URL lookup", error);
     return reply(res, 502, { error: "CurseForge download is temporarily unavailable" });
   }
 }

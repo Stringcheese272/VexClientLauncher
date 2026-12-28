@@ -14,6 +14,7 @@ Releases are signed: only builds signed with the release key are installed by th
 - **Launching**: downloads Minecraft (Mojang piston-meta), Fabric (meta.fabricmc.net), the right Java (Adoptium Temurin JRE), assets and libraries, all checked by SHA-1. Then it installs or updates the VexClient jar and Fabric API, and starts the game.
 - **VexClient jar**: comes from `vex_jar_dir` (your local `saternclientfork\jars` build folder, detected automatically on this PC) or else from `https://vexclient.dev/jars/<mc>/` at the website's `CLIENT_VERSION`.
 - **Offline accounts** start the game with `-Dvexclient.offline=true`. With that flag the mod never contacts the Vex servers.
+- **Discord Rich Presence** shows "Chilling In The Launcher" while the launcher is open.
 - **Self-update**: signed updates from the website (see RELEASING.md).
 - **No ads.**
 
