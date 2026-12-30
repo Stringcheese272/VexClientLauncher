@@ -72,9 +72,14 @@ pub fn delete_world(inst: &Instance, folder: &str) -> Result<()> {
 
 // ---------- cover art ----------
 
-/// "covers/..." built-in picture, or "" for the version's default.
+/// A built-in picture ("covers/..." or one of the "sky-*.jpg" skies), or "" for the version's default.
+pub fn valid_cover(cover: &str) -> bool {
+    let plain_sky = cover.starts_with("sky-") && cover.ends_with(".jpg") && !cover.contains(['/', '\\']);
+    cover.is_empty() || plain_sky || (cover.starts_with("covers/") && !cover.contains(".."))
+}
+
 pub fn set_cover(inst: &mut Instance, cover: &str) -> Result<()> {
-    if !(cover.is_empty() || (cover.starts_with("covers/") && !cover.contains(".."))) {
+    if !valid_cover(cover) {
         bail!("bad cover");
     }
     inst.cover = cover.to_string();

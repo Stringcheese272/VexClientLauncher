@@ -18,7 +18,7 @@ if ($LASTEXITCODE) { Write-Error "signing failed"; exit 1 }
 # Older releases' notes ride along in latest.json ("history"), so someone several versions behind
 # jumps straight to the newest build and still sees everything that changed. dist\history.json keeps them.
 $hist = @()
-if (Test-Path dist\history.json) { $raw = Get-Content dist\history.json -Raw | ConvertFrom-Json; $hist = @($raw | ForEach-Object { $_ }) }
+if (Test-Path dist\history.json) { $raw = Get-Content dist\history.json -Raw -Encoding UTF8 | ConvertFrom-Json; $hist = @($raw | ForEach-Object { $_ }) }
 $hist = @($hist | Where-Object { $_.version -and $_.version -ne $version })
 $new = ($json -join "`n") | ConvertFrom-Json
 $new | Add-Member -NotePropertyName history -NotePropertyValue @($hist | Select-Object -First 30) -Force

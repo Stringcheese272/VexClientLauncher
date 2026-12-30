@@ -94,9 +94,6 @@ impl App {
             let Some(inst) = target else {
                 return self.toast("Open an instance, then drop mods, packs or worlds on it to add them", true);
             };
-            if items.iter().any(|(_, k)| k == "mod") && self.is_running(&inst.id) {
-                return self.toast(format!("{} is running. Close Minecraft first, then drop the mods again.", inst.name), true);
-            }
             let (dps, rest): (Vec<_>, Vec<_>) = items.into_iter().partition(|(_, k)| k == "datapack");
             if !rest.is_empty() {
                 self.drop_into(inst.clone(), rest);
@@ -152,6 +149,9 @@ impl App {
                         format!("Added {} {noun} to {}", added.len(), inst.name)
                     };
                     a.toast(msg, false);
+                    if added.iter().any(|(_, k)| k == "mod") && a.is_running(&inst.id) {
+                        a.toast("Restart Minecraft to use the new mods", false);
+                    }
                     a.note(format!("Dropped into {}: {}", inst.name, added.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")), false);
                 }
                 if !replaced.is_empty() {

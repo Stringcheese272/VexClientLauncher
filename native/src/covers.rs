@@ -233,3 +233,15 @@ pub fn size(b: u64) -> String {
         format!("{b} B")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_picker_cover_can_be_saved_and_shown() {
+        for c in super::COVERS.iter().chain(super::EXTRA.iter()) {
+            assert!(crate::worlds::valid_cover(c), "{c} is refused when selected");
+            assert!(crate::images::asset(c).is_some(), "{c} is not built into the launcher");
+        }
+        assert!(!crate::worlds::valid_cover("sky-../../x.jpg"));
+    }
+}

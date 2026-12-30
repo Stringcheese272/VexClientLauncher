@@ -727,10 +727,6 @@ impl App {
         let pid = s(&h, "project_id").to_string();
         let title = s(&h, "title").to_string();
         let provider = if s(&h, "provider") == "curseforge" { "curseforge" } else { "modrinth" };
-        if kind == "mod" && self.is_running(id) {
-            self.toast(format!("Close {} first: mods can't be added while Minecraft is running.", inst.name), true);
-            return;
-        }
         self.browse.installing.insert(pid.clone());
         let provider = provider.to_string();
         self.run(async move {
@@ -752,7 +748,8 @@ impl App {
                     Ok(_) => {
                         a.browse.installed.insert(installed_key(&provider, &inst.id, &pid));
                         a.note(format!("Installed {title} into {}", inst.name), false);
-                        a.toast(format!("Installed {title}"), false);
+                        let restart = if kind == "mod" && a.is_running(&inst.id) { ". Restart Minecraft to use it" } else { "" };
+                        a.toast(format!("Installed {title}{restart}"), false);
                         a.inst.reload_soon();
                     }
                     Err(e) => a.toast(format!("{e:#}"), true),
@@ -1196,16 +1193,104 @@ impl Modal for InstallInto {
             let hit = self.hit.clone();
             let kind = self.kind.clone();
             let mut ni = crate::library::NewInstance::new(Some(Box::new(move |a: &mut App, _: Option<Instance>| a.open_modal(InstallInto::new(hit, kind)))));
-            ni.only = Some(self.hit["versions"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default());
-            if self.kind == "mod" {
-                let has = |v: &str| self.hit["categories"].as_array().map(|a| a.iter().any(|x| x.as_str() == Some(v))).unwrap_or(false);
-                ni.allowed = Some(crate::loaders::ALL.iter().map(|(k, _)| k.to_string()).filter(|k| crate::loaders::modrinth_loaders(k).iter().any(|l| has(l))).collect());
-            }
             ni.title = Some(title);
-            app.open_modal(ni);
+            let (only, allowed) = new_instance_limits(&self.hit, &self.kind);
+            ni.only = only;
+            ni.allowed = allowed;
+            if provider != "curseforge" {
+                app.open_modal(ni);
+                return false;
+            }
+            // CurseForge search results don't list versions, so start on what the newest file is made for.
+            app.run(async move {
+                let newest = crate::curseforge::files(&pid, "mod", "", "").await.ok().and_then(|f| newest_target(&f));
+                Box::new(move |a: &mut App| {
+                    if let Some((mc, loader)) = newest {
+                        ni.prefer(mc, loader);
+                    }
+                    a.open_modal(ni);
+                }) as Apply
+            });
             return false;
         }
         keep
+    }
+}
+
+/// Which Minecraft versions and loaders a new instance for this project may use (None: any).
+fn new_instance_limits(hit: &Value, kind: &str) -> (Option<Vec<String>>, Option<Vec<String>>) {
+    if s(hit, "provider") == "curseforge" {
+        // Nothing to narrow by; installing still picks only a file that matches the instance.
+        let modded = ["fabric", "quilt", "forge", "neoforge"].map(String::from).to_vec();
+        return (None, (kind == "mod").then_some(modded));
+    }
+    let only = hit["versions"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    let has = |v: &str| hit["categories"].as_array().map(|a| a.iter().any(|x| x.as_str() == Some(v))).unwrap_or(false);
+    let allowed = (kind == "mod").then(|| crate::loaders::ALL.iter().map(|(k, _)| k.to_string()).filter(|k| crate::loaders::modrinth_loaders(k).iter().any(|l| has(l))).collect());
+    (Some(only), allowed)
+}
+
+/// The newest release version among a project's files, and a loader it has a file for (Fabric first).
+fn newest_target(files: &[Value]) -> Option<(String, String)> {
+    let mut best: Option<(Vec<u32>, usize, String, String)> = None;
+    for file in files {
+        let tags: Vec<&str> = file["gameVersions"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        for (rank, loader) in ["fabric", "neoforge", "forge", "quilt"].iter().enumerate() {
+            if !tags.iter().any(|t| t.eq_ignore_ascii_case(loader)) {
+                continue;
+            }
+            for tag in &tags {
+                let Ok(number) = tag.split('.').map(str::parse).collect::<Result<Vec<u32>, _>>() else { continue };
+                if number.len() < 2 {
+                    continue;
+                }
+                if best.as_ref().map_or(true, |b| number > b.0 || (number == b.0 && rank < b.1)) {
+                    best = Some((number, rank, tag.to_string(), loader.to_string()));
+                }
+            }
+        }
+    }
+    best.map(|b| (b.2, b.3))
+}
+
+#[cfg(test)]
+mod curseforge_new_instance_tests {
+    use super::{new_instance_limits, newest_target};
+    use serde_json::json;
+
+    #[test]
+    fn curseforge_results_do_not_empty_the_version_list() {
+        let (only, allowed) = new_instance_limits(&json!({ "provider": "curseforge" }), "mod");
+        assert!(only.is_none());
+        assert_eq!(allowed.unwrap(), ["fabric", "quilt", "forge", "neoforge"]);
+    }
+
+    #[test]
+    fn modrinth_results_still_limit_versions_and_loaders() {
+        let hit = json!({ "versions": ["1.21.11"], "categories": ["forge"] });
+        let (only, allowed) = new_instance_limits(&hit, "mod");
+        assert_eq!(only.unwrap(), ["1.21.11"]);
+        assert_eq!(allowed.unwrap(), ["forge"]);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn finds_a_starting_version_on_curseforge() {
+        let files = crate::curseforge::files("388172", "mod", "", "").await.unwrap(); // GeckoLib
+        let target = newest_target(&files).unwrap();
+        println!("GeckoLib starts on {target:?}");
+    }
+
+    #[test]
+    fn starts_on_the_newest_version_and_prefers_fabric() {
+        let files = [
+            json!({ "gameVersions": ["Client", "NeoForge", "26.4.1"] }),
+            json!({ "gameVersions": ["Fabric", "26.4.1", "Server"] }),
+            json!({ "gameVersions": ["Fabric", "1.21.11"] }),
+        ];
+        assert_eq!(newest_target(&files), Some(("26.4.1".into(), "fabric".into())));
+        assert_eq!(newest_target(&[json!({ "gameVersions": ["Forge", "1.8.9"] })]), Some(("1.8.9".into(), "forge".into())));
+        assert_eq!(newest_target(&[]), None);
     }
 }
 

@@ -363,6 +363,8 @@ pub async fn prepare(cfg: &Config, inst: &Instance, account: &Account) -> Result
     // Mods
     let game_dir = inst.game_dir();
     std::fs::create_dir_all(game_dir.join("mods"))?;
+    // Old versions replaced while the game was running.
+    crate::instances::apply_pending_removals(inst);
     if inst.vex {
         net::progress("Updating VexClient", 0, 1);
         vex::install(cfg, inst).await.context("installing VexClient")?;

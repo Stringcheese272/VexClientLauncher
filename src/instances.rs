@@ -162,6 +162,56 @@ pub fn delete(id: &str) -> Result<()> {
 // ---------- installed content (mods, resource packs, shaders) ----------
 
 /// Content folder for a kind. Data packs live per world: kind "datapack:<world folder>".
+/// Old mod files Windows wouldn't let go of because the game had them open; deleted before the next start.
+fn pending_file(inst: &Instance) -> PathBuf {
+    inst.game_dir().join("vex-remove-on-start.txt")
+}
+
+fn pending_removals(inst: &Instance) -> Vec<String> {
+    let text = std::fs::read_to_string(pending_file(inst)).unwrap_or_default();
+    text.lines().filter(|l| !l.is_empty() && !l.contains(['/', '\\']) && !l.contains("..")).map(str::to_string).collect()
+}
+
+fn save_pending(inst: &Instance, names: &[String]) -> std::io::Result<()> {
+    if names.is_empty() {
+        match std::fs::remove_file(pending_file(inst)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    } else {
+        std::fs::write(pending_file(inst), names.join("\n"))
+    }
+}
+
+/// Queues a mod file for deletion at the next start.
+pub fn remove_mod_later(inst: &Instance, file: &str) -> std::io::Result<()> {
+    let mut names = pending_removals(inst);
+    if !names.iter().any(|n| n == file) {
+        names.push(file.to_string());
+    }
+    save_pending(inst, &names)
+}
+
+/// Takes files that were just installed again off the queue.
+pub fn keep_mods(inst: &Instance, files: &[String]) {
+    let mut names = pending_removals(inst);
+    names.retain(|n| !files.contains(n));
+    let _ = save_pending(inst, &names);
+}
+
+/// Deletes the queued files (also if disabled since). Whatever is still locked stays queued.
+pub fn apply_pending_removals(inst: &Instance) {
+    let dir = content_dir(inst, "mod");
+    let mut left = pending_removals(inst);
+    left.retain(|name| {
+        let base = name.strip_suffix(".disabled").unwrap_or(name);
+        [base.to_string(), format!("{base}.disabled")]
+            .iter()
+            .any(|n| matches!(std::fs::remove_file(dir.join(n)), Err(e) if e.kind() != std::io::ErrorKind::NotFound))
+    });
+    let _ = save_pending(inst, &left);
+}
+
 pub fn content_dir(inst: &Instance, kind: &str) -> PathBuf {
     if let Some(world) = kind.strip_prefix("datapack:") {
         let world = if world.is_empty() || world.contains(['/', '\\', ':']) || world.contains("..") { "_" } else { world };

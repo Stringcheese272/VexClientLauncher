@@ -259,8 +259,12 @@ pub async fn apply_update(inst: &Instance, kind: &str, file: &str, u: &Update) -
     Ok(())
 }
 
+fn is_locked(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32)
+}
+
 fn in_use(file: &str, e: std::io::Error) -> anyhow::Error {
-    if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) {
+    if is_locked(&e) {
         anyhow::anyhow!("{file} is in use. Close Minecraft first, then try again.")
     } else {
         anyhow::anyhow!("couldn't remove {file}: {e}")
@@ -279,10 +283,18 @@ pub async fn remove_other_versions(inst: &Instance, kind: &str, keep: &[String])
         .map(|(_, m)| m.project_id.clone())
         .collect();
     let dir = instances::content_dir(inst, kind);
+    if kind == "mod" {
+        instances::keep_mods(inst, keep);
+    }
     let mut removed = Vec::new();
     for (n, m) in &metas {
         if projects.contains(&m.project_id) && !keep_base.contains(&base(n)) {
-            std::fs::remove_file(dir.join(n)).map_err(|e| in_use(n, e))?;
+            if let Err(e) = std::fs::remove_file(dir.join(n)) {
+                // The running game has it open: it goes before the next start instead.
+                if kind != "mod" || !is_locked(&e) || instances::remove_mod_later(inst, n).is_err() {
+                    return Err(in_use(n, e));
+                }
+            }
             removed.push(n.clone());
         }
     }
@@ -296,6 +308,32 @@ fn urlenc(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(all(test, windows))]
+mod pending_tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn a_locked_old_mod_is_removed_at_the_next_start() {
+        let id = format!("pending-test-{}", std::process::id());
+        let inst = Instance { id, mc_version: "1.21.11".into(), loader: "fabric".into(), ..Default::default() };
+        let dir = instances::content_dir(&inst, "mod");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("old.jar");
+        std::fs::write(&old, b"x").unwrap();
+        // Open the way Java opens a jar: others may read and write it, but not delete it.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(3).open(&old).unwrap();
+        assert!(is_locked(&std::fs::remove_file(&old).unwrap_err()));
+        instances::remove_mod_later(&inst, "old.jar").unwrap();
+        instances::apply_pending_removals(&inst);
+        assert!(old.exists(), "still open, so it stays queued");
+        drop(held);
+        instances::apply_pending_removals(&inst);
+        assert!(!old.exists());
+        let _ = std::fs::remove_dir_all(inst.game_dir());
+    }
 }
 
 #[cfg(test)]

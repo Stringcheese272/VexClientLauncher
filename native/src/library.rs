@@ -525,6 +525,12 @@ impl NewInstance {
         NewInstance { name: String::new(), vex: false, mc: String::new(), loader: "fabric".into(), all: None, slot: None, support: crate::loaders::cached(), support_slot: None, only: None, allowed: None, title: None, after }
     }
 
+    /// The version and loader to start on (the dialog still moves off them if they can't be picked).
+    pub fn prefer(&mut self, mc: String, loader: String) {
+        self.mc = mc;
+        self.loader = loader;
+    }
+
     #[cfg(debug_assertions)]
     /// "vex-<loader>" starts with Install VexClient ticked.
     pub fn dev(loader: &str, mc: &str) -> Self {
