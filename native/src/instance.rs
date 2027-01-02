@@ -689,8 +689,7 @@ impl App {
                 });
             }
         }
-        let with_modules = kind == "mod" && i.vex;
-        let chips: Vec<(&str, &str)> = if with_modules { vec![("all", "All"), ("HUD", "HUD"), ("Visuals", "Visuals"), ("Utility", "Utility"), ("local", "Local")] } else { vec![("all", "All"), ("on", "Enabled"), ("off", "Disabled")] };
+        let chips = [("all", "All"), ("on", "Enabled"), ("off", "Disabled")];
         if !chips.iter().any(|(k, _)| *k == self.inst.c_filter) {
             self.inst.c_filter = "all".into();
         }
@@ -713,13 +712,11 @@ impl App {
         let q = self.inst.c_q.trim().to_lowercase();
         let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
         let f = self.inst.c_filter.clone();
-        let mods: Vec<&crate::welcome::Module> = if with_modules && f != "local" { crate::welcome::modules().iter().filter(|m| (f == "all" || m.cat == f) && (hit(&m.name) || hit(&m.desc))).collect() } else { Vec::new() };
-        let files: Vec<(String, String, bool, u64, bool)> = if !with_modules || f == "all" || f == "local" {
-            self.inst.content.iter().filter(|c| (with_modules || f == "all" || (f == "on") == c.enabled) && (hit(&c.name) || self.inst.meta.get(&c.file).map(|m| hit(&m.title) || hit(&m.author)).unwrap_or(false))).map(|c| (c.file.clone(), c.name.clone(), c.enabled, c.size, c.managed)).collect()
-        } else {
-            Vec::new()
-        };
-        if mods.is_empty() && files.is_empty() {
+        let files: Vec<(String, String, bool, u64, bool)> = self.inst.content.iter()
+            .filter(|c| (f == "all" || (f == "on") == c.enabled) && (hit(&c.name) || self.inst.meta.get(&c.file).map(|m| hit(&m.title) || hit(&m.author)).unwrap_or(false)))
+            .map(|c| (c.file.clone(), c.name.clone(), c.enabled, c.size, c.managed))
+            .collect();
+        if files.is_empty() {
             let what = match kind {
                 "mod" => "mods",
                 "resourcepack" => "resource packs",
@@ -728,38 +725,8 @@ impl App {
             empty(ui, &if self.inst.content.is_empty() { format!("No {what} yet.") } else { "Nothing matches.".into() });
             return;
         }
-        let list = false;
-        // modules first, as cards with descriptions
-        if !mods.is_empty() {
-            let w = ui.available_width();
-            let cols = if list { 1 } else { ((w + 10.0) / 230.0).floor().max(1.0) as usize };
-            let cw = (w - 10.0 * (cols as f32 - 1.0)) / cols as f32;
-            let ch = 92.0;
-            let rows = mods.len().div_ceil(cols);
-            let (grid, _) = ui.allocate_exact_size(Vec2::new(w, rows as f32 * (ch + 10.0) - 10.0), Sense::hover());
-            for (k, m) in mods.iter().enumerate() {
-                let r = Rect::from_min_size(Pos2::new(grid.left() + (k % cols) as f32 * (cw + 10.0), grid.top() + (k / cols) as f32 * (ch + 10.0)), Vec2::new(cw, ch));
-                if !ui.is_rect_visible(r) {
-                    continue;
-                }
-                ui.interact(r, Id::new(("mod", &m.id)), Sense::hover()).on_hover_text("Turn it on in game from the VexClient menu");
-                let p = ui.painter();
-                p.rect(r, CornerRadius::same(9), rgba(30, 46, 120, 0.55), Stroke::new(1.0, rgba(151, 211, 247, 0.55)), StrokeKind::Inside);
-                let ir = Rect::from_min_size(r.min + Vec2::new(14.0, 12.0), Vec2::splat(30.0));
-                p.rect_filled(ir, CornerRadius::same(6), accent_soft());
-                icons::paint_markup(p, &format!("mod-{}", m.id), &m.icon, ir.center(), 15.0, ACCENT_TEXT);
-                let tx = ir.right() + 10.0;
-                let nm = widgets::ellipsize(p, &m.name, &font(13.0, W::Semi), r.right() - 14.0 - tx);
-                p.text(Pos2::new(tx, ir.top() - 1.0), Align2::LEFT_TOP, nm, font(13.0, W::Semi), FG);
-                p.text(Pos2::new(tx, ir.bottom() + 1.0), Align2::LEFT_BOTTOM, "by VexClient · Built-in", font(11.0, W::Regular), MUTED);
-                widgets::wrapped(p, Pos2::new(r.left() + 14.0, ir.bottom() + 8.0), &m.desc, font(11.0, W::Regular), FG2, r.width() - 28.0, 2);
-            }
-            ui.add_space(0.0);
-        }
-        if !files.is_empty() {
-            let kind = kind.to_string();
-            self.content_table(ui, i, &kind, &files);
-        }
+        let kind = kind.to_string();
+        self.content_table(ui, i, &kind, &files);
     }
 
 
